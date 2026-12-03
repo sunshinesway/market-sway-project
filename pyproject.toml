@@ -11,3 +11,13 @@ authors = [
   {name = "Cheyenne Swasey", email = "cheyenneswasey@gmail.com"}
 ]
 license = "MIT"
+
+
+[tool.pytest.ini_options]
+# Run from the repo root so `import app.<module>` works without installing the package
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+# An xfail test that unexpectedly passes is reported as a failure,
+# so a fixed bug forces us to remove its xfail marker.
+xfail_strict = true
