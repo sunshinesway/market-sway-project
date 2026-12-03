@@ -8,4 +8,3 @@ yfinance
 # tradinghours
 schedule
 pandas
-empyrical
