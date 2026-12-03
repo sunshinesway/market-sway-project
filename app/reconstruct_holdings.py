@@ -56,28 +56,28 @@ def reconstruct_holdings(engine): # returns portfolio objects
         print(f'Fetching transactions for portfolio {p.name} . . .')
         transactions = get_transactions(engine, p.id)
         print(f'Fetched {transactions.rowcount} transaction(s) from DB')
-        
+
         p_trans: list[Transaction] = []
         for t in transactions:
             symbol = get_instrument_symbol(engine, t.instrument_id)
-            
+
             transaction = Transaction(t.id, t.portfolio_id, t.instrument_id, symbol, t.txn_date, t.txn_type, t.quantity, t.price, t.amount)
             # print(f'Transaction created: {transaction}')
 
             p_trans.append(transaction)
 
         new_p = Portfolio(p.id, p.name, p.base_currency, p_trans)
-        
-            
+
+
         portfolios.append(new_p)
 
     for p in portfolios:
-        
+
         print(p)
         print('Current holdings:')
         for s, q in p.holdings.items():
             print(f'Symbol: {s}')
             value = calc_value(engine, s, q)
     print()
-        
+
     return portfolios
