@@ -1,0 +1,157 @@
+# 001: Holdings and cash
+
+| | |
+|---|---|
+| **Status** | Approved (2026-12-09) |
+| **Owner** | CS |
+| **Code written by** | CS (holdings and cash logic); Claude (tests, seed data) |
+| **Depends on** | 011 (Alembic and portfolio owners): the schema change below |
+| **Implements** | R-HOLD-1–3, R-CASH-1–3 from `000-project.md` |
+| **Last updated** | 2026-12-09 |
+
+## Goal
+
+Given a portfolio's transactions, work out what it held and how much cash it had
+on any date, and flag data that doesn't add up. Every later metric (valuation,
+returns, risk) is built on this.
+
+## Rules
+
+Rules from `000-project.md` still apply; this spec adds detail.
+
+### Transactions
+- **R-TXN-1:** Required fields by type:
+
+  | Type | Instrument | Quantity | Price | Amount |
+  |---|---|---|---|---|
+  | `buy`, `sell` | required | required, > 0 | required, ≥ 0 | required, > 0 |
+  | `dividend` | required | — | — | required, > 0 |
+  | `deposit`, `withdrawal` | **none** | — | — | required, > 0 |
+
+- **R-TXN-2:** Amounts are always positive; the type sets the direction (R-CASH-1).
+  Imports convert other sign conventions to this one.
+- **R-TXN-3:** A transaction that breaks R-TXN-1 is rejected with an error naming
+  the transaction and the problem. Malformed data is a bug or a bad import, not a gap.
+- **R-TXN-4:** Quantities can be fractional (e.g. reinvested dividends) and are never rounded.
+
+### Holdings
+- **R-HOLD-4:** Holdings and cash are end-of-day values: everything dated *D* is
+  included, and the order of transactions within a day has no effect.
+- **R-HOLD-5:** Before a portfolio's first transaction: no holdings, cash 0.
+- **R-HOLD-6:** A sell larger than the position is allowed. The position goes
+  negative and a warning is raised (R-DQ-3).
+
+### Cash
+- **R-CASH-4:** Changes to cash use the transaction's `amount`, never quantity × price.
+
+### Data-quality warnings
+- **R-DQ-1:** Problems in otherwise valid data are reported as warnings, never
+  errors, so imported data with gaps can still be viewed. Each warning has a
+  type, the date it starts, the instrument (if any), the transaction(s) that
+  caused it, and a plain-English message.
+- **R-DQ-2 `negative_cash`:** one warning for each stretch of days when
+  end-of-day cash is below 0, giving its start date and, if cash recovered, its
+  last negative day.
+- **R-DQ-3 `negative_position`:** one warning for each stretch of days when a
+  position is below 0, with the same dates as R-DQ-2.
+- **R-DQ-4 `amount_mismatch`:** a buy or sell whose `amount` differs from
+  quantity × price rounded to cents (half-up). E.g. 0.123456 × 187.33 =
+  23.1270… rounds to 23.13: an amount of 23.13 is fine, 23.12 warns.
+- **R-DQ-5 `dividend_not_held`:** a dividend for an instrument with no position
+  on that date.
+- **R-DQ-6:** Every warning has a stable ID built from its type and the ID of
+  the transaction that caused it (for a stretch, the transaction that started
+  it). The same data always produces the same ID, so a later review step can
+  attach to it.
+
+### Output
+- **R-OUT-1:** For a date *D*: the non-zero positions (instrument → quantity),
+  cash, and warnings up to *D*.
+- **R-OUT-2:** For a list of dates chosen by the caller (e.g. trading days for
+  returns): the same result for each date.
+
+## Worked example
+
+The seed portfolio, plus the deposit it was missing and a reinvested dividend.
+Expected values are worked out by hand, and become the tests.
+
+| Date | Transaction | Amount |
+|---|---|---|
+| 2026-05-29 | deposit | 20,000.00 |
+| 2026-06-01 | buy AAPL 25 @ 195.00 | 4,875.00 |
+| 2026-06-15 | buy MSFT 15 @ 415.00 | 6,225.00 |
+| 2026-07-01 | buy COST 10 @ 850.00 | 8,500.00 |
+| 2026-07-20 | buy AAPL 10 @ 200.00 | 2,000.00 |
+| 2026-08-10 | sell MSFT 5 @ 430.00 | 2,150.00 |
+| 2026-08-25 | dividend AAPL | 8.75 |
+| 2026-08-25 | buy AAPL 0.04375 @ 200.00 (reinvested) | 8.75 |
+
+| As of | Holdings | Cash | Warnings |
+|---|---|---|---|
+| 2026-05-28 | none | 0.00 | none |
+| 2026-05-29 | none | 20,000.00 | none |
+| 2026-06-01 | AAPL 25 | 15,125.00 | none |
+| 2026-07-01 | AAPL 25, MSFT 15, COST 10 | 400.00 | none |
+| 2026-07-20 | AAPL 35, MSFT 15, COST 10 | **−1,600.00** | `negative_cash` from 2026-07-20 |
+| 2026-08-10 | AAPL 35, MSFT 10, COST 10 | 550.00 | `negative_cash` 2026-07-20 to 2026-08-09 |
+| 2026-08-25 | AAPL 35.04375, MSFT 10, COST 10 | 550.00 | (same) |
+
+The negative stretch isn't planted: the seed's trades cost more than the deposit
+until the MSFT sell.
+
+## Edge cases (each becomes a test)
+
+- Transactions given in any order produce the same results (R-HOLD-1).
+- A position sold down to exactly 0 disappears from current holdings (R-HOLD-2),
+  then reappears if bought again.
+- Several transactions of the same instrument on one day.
+- A deposit and a buy on the same day that leave end-of-day cash ≥ 0: no warning (R-HOLD-4).
+- `dividend`, `deposit`, `withdrawal` never change quantities (R-HOLD-3).
+- Cash negative, recovers, then goes negative again: two `negative_cash` warnings.
+- Selling more than held: a negative position and a `negative_position` warning.
+- A buy whose amount doesn't match quantity × price: cash uses the amount, plus `amount_mismatch`.
+- A dividend on an instrument never held: `dividend_not_held`.
+- Each malformed case from R-TXN-1 raises an error.
+- An empty portfolio.
+
+## Out of scope
+
+- Prices and valuation (spec 002), returns (006), risk (007).
+- Fees, splits, cost basis.
+- **Reviewing warnings** (accept, or reject by excluding the transaction): post-v1,
+  for all warning types (see Decisions).
+- Reading transactions from the database or CSV. This logic takes transactions as
+  plain inputs; loading them is a thin layer (the existing queries, then spec 005).
+
+## Changes to existing code
+
+- **Schema** (in spec 011): `transactions.instrument_id` must allow `NULL` for
+  deposits and withdrawals, with a `CHECK` enforcing R-TXN-1.
+- **`app/portfolio.py`:** `Portfolio.calc_holdings` is replaced by the new logic.
+  `reconstruct_holdings` is updated to use it.
+- **`tests/test_holdings.py`:** written before the spec. It's replaced by tests for
+  this spec; its two xfail cases are covered by R-HOLD-1 and R-HOLD-2.
+- **`app/seed_portfolio.py`:** gains the deposit and the reinvested dividend from
+  the worked example.
+
+## Decisions
+
+| Decision | Reason |
+|---|---|
+| Amounts positive; type sets direction (Q1). | One convention inside the app; imports translate. |
+| Malformed transactions are rejected (Q2). | Malformed means a bug or a bad import, so fail loudly. |
+| End-of-day values only (Q3). | Transactions have no times, so the order within a day is unknown. |
+| Overselling gives a negative position + warning (Q4). | Consistent with cash; numbers stay traceable to the transactions. |
+| `amount` wins over quantity × price; any difference warns (Q5). | Amount is what actually moved. |
+| One warning per negative stretch (Q6). | Shows each gap separately, including repeats. |
+| Dividend not held: warn in v1. Accept/reject review of **all** warnings post-v1; rejecting marks the transaction excluded (with who, when, why), never deletes it (Q7). | Keeps the audit trail; one review flow instead of one per warning type. |
+| The caller chooses the dates for day-by-day results (Q8). | The returns spec decides which dates matter. |
+| Mismatch compares against quantity × price rounded to cents, half-up (Q11). | Brokers charge whole cents; exact comparison would flag most fractional-share trades. |
+| Warning IDs = type + causing transaction ID (Q12). | Lets the post-v1 review attach to warnings without reworking them. |
+| Schema changes go through Alembic, set up in spec 011 together with portfolio owners (Q9, Q10). | Versioned, repeatable schema changes; more are coming. |
+| Plain Python functions over a list of transactions, no database access. *(CS may change the design while writing it.)* | Fast tests with no setup; reusable by CSV import and the API. |
+| One pass in date order computes holdings, cash and warnings together. *(CS may change.)* | All three come from the same pass; separate passes could disagree. |
+
+## Open questions
+
+None.
