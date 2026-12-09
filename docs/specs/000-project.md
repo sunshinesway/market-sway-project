@@ -51,6 +51,7 @@ It should show what fintech teams care about:
 | API with docs; React + TypeScript dashboard | Options and bonds (bond benchmarks) | |
 | Public read-only demo with made-up data | Logins and multiple users | |
 | | Remaining risk measures (e.g. max drawdown) | |
+| | Data-quality review: accept or reject warnings | |
 
 **Known v1 limitations** (document in the README):
 - A stock split makes a holding look like it crashed, because prices are split-adjusted and transaction quantities aren't.
@@ -169,6 +170,7 @@ covers a second typed language.
 
 | # | Spec | Covers | Code written by |
 |---|---|---|---|
+| 011 | Alembic migrations and portfolio owners (before 001's code) | R-USER-1, schema changes | Claude |
 | 001 | Holdings and cash | R-HOLD, R-CASH | CS |
 | 002 | Prices and valuation | R-PRICE, R-VAL, re-import of prices | Mixed |
 | 003 | Price ingestion | R-FRESH, scheduling, failures | Claude |
@@ -196,3 +198,5 @@ covers a second typed language.
 | 2026-12-09 | React + TypeScript frontend; public read-only demo with made-up data. |
 | 2026-12-09 | Python + FastAPI kept for the backend. |
 | 2026-12-09 | Spec approved by CS. |
+| 2026-12-09 | Schema changes go through Alembic (spec 011, which also adds portfolio owners). |
+| 2026-12-09 | Post-v1: data-quality review of all warnings; rejecting excludes a transaction, never deletes it. |
