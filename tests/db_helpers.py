@@ -49,18 +49,36 @@ def add_prices(engine, instrument_id, closes):
         )
 
 
-def add_portfolio(engine, name='test portfolio', base_currency='USD'):
-    """Insert a portfolio and return its id."""
+def add_user(engine, display_name='Test user'):
+    """Insert a user and return its id."""
     with engine.begin() as conn:
         return conn.execute(
-            text('INSERT INTO portfolios (name, base_currency) VALUES (:name, :ccy) RETURNING id'),
-            {'name': name, 'ccy': base_currency},
+            text('INSERT INTO users (display_name) VALUES (:name) RETURNING id'),
+            {'name': display_name},
+        ).scalar_one()
+
+
+def add_portfolio(engine, name='test portfolio', base_currency='USD', user_id=None):
+    """Insert a portfolio and return its id. Creates an owner if none is given (R-USER-1)."""
+    if user_id is None:
+        user_id = add_user(engine)
+    with engine.begin() as conn:
+        return conn.execute(
+            text("""
+                INSERT INTO portfolios (name, base_currency, user_id)
+                VALUES (:name, :ccy, :user_id)
+                RETURNING id
+            """),
+            {'name': name, 'ccy': base_currency, 'user_id': user_id},
         ).scalar_one()
 
 
 def add_transaction(engine, portfolio_id, instrument_id, txn_date, txn_type,
                     quantity=None, price=None, amount=None):
-    """Insert a transaction and return its id. amount defaults to quantity * price."""
+    """Insert a transaction and return its id. amount defaults to quantity * price.
+
+    instrument_id is None for deposits and withdrawals (R-TXN-1).
+    """
     if amount is None and quantity is not None and price is not None:
         amount = Decimal(str(quantity)) * Decimal(str(price))
     with engine.begin() as conn:

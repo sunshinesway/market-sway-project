@@ -5,7 +5,10 @@ Postgres server as the app, reusing POSTGRES_USER / PASSWORD / HOST / PORT from
 .env or the environment. Set TEST_POSTGRES_DB to use a different name.
 
 - Once per test run, the test database is created if missing, wiped, and rebuilt
-  from db/init/*.sql so it always matches the current schema files.
+  by running the Alembic migrations to the latest version (spec 011, R-TEST-1),
+  so every run also checks the migrations.
+- Migration tests get their own empty database (<test db>_migrations), so a
+  failed round trip can't break the main test database.
 - Before each test that uses the `engine` fixture, every table is emptied.
 
 If Postgres isn't reachable, database tests are skipped, unless
@@ -15,16 +18,19 @@ import os
 from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 
 from app.db_connection import get_db_values
 
-SCHEMA_DIR = Path(__file__).resolve().parent.parent / 'db' / 'init'
+ALEMBIC_INI = Path(__file__).resolve().parent.parent / 'alembic.ini'
 DEFAULT_TEST_DB = 'market_sway_test'
 
 # Every app table, emptied before each DB test. CASCADE covers foreign keys.
 TABLES = [
+    'users',
     'portfolio_metrics_daily',
     'transactions',
     'portfolios',
@@ -63,14 +69,29 @@ def _ensure_database_exists(user, pw, host, port, db_name):
         admin.dispose()
 
 
-def _rebuild_schema(engine, test_db_name):
+def run_alembic(engine, action, revision):
+    """Run `alembic upgrade|downgrade <revision>` on this engine's database.
+
+    The connection is handed to migrations/env.py, so tests never depend on
+    the app's .env database name (R-MIG-4).
+    """
+    cfg = Config(str(ALEMBIC_INI))
+    with engine.begin() as conn:
+        cfg.attributes['connection'] = conn
+        getattr(command, action)(cfg, revision)
+
+
+def _wipe(engine, expected_db_name):
     with engine.begin() as conn:
         current = conn.execute(text('SELECT current_database()')).scalar()
-        if current != test_db_name:
-            raise RuntimeError(f'Refusing to wipe {current!r}: expected test database {test_db_name!r}')
+        if current != expected_db_name:
+            raise RuntimeError(f'Refusing to wipe {current!r}: expected test database {expected_db_name!r}')
         conn.exec_driver_sql('DROP SCHEMA public CASCADE; CREATE SCHEMA public;')
-        for sql_file in sorted(SCHEMA_DIR.glob('*.sql')):
-            conn.exec_driver_sql(sql_file.read_text())
+
+
+def _rebuild_schema(engine, test_db_name):
+    _wipe(engine, test_db_name)
+    run_alembic(engine, 'upgrade', 'head')
 
 
 @pytest.fixture(scope='session')
@@ -89,6 +110,18 @@ def test_engine():
 
     engine = create_engine(_url(user, pw, host, port, db_name))
     _rebuild_schema(engine, db_name)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def empty_db_engine(test_engine):
+    """A separate, completely empty database for migration tests."""
+    user, pw, _, host, port = get_db_values()
+    db_name = f'{test_engine.url.database}_migrations'
+    _ensure_database_exists(user, pw, host, port, db_name)
+    engine = create_engine(_url(user, pw, host, port, db_name))
+    _wipe(engine, db_name)
     yield engine
     engine.dispose()
 
