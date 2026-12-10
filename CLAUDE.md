@@ -63,16 +63,41 @@ Rule IDs are never reused or renumbered; retired rules are marked as removed.
 
 ```bash
 venv/bin/python -m pip install -r requirements-dev.txt   # dependencies (use venv/, not .venv/)
-docker compose up -d                                      # Postgres on localhost:5433
+docker compose up -d                                      # Postgres on localhost:5433 (empty database)
+venv/bin/alembic upgrade head                             # create/update the schema in the app database (.env)
 venv/bin/python -m pytest                                 # all tests
 venv/bin/python -m pytest tests/test_holdings.py -v       # one file
 venv/bin/python -m app.main                               # run the app against the REAL database (Claude: only when CS asks)
 ```
 
+## Migrations (spec 011)
+
+- The schema lives only in `migrations/versions/` (Alembic); there is no `db/init/`.
+- Every schema change is a new, hand-written migration (`op.execute` with SQL),
+  committed with the code that needs it. Never edit a merged migration; fix it
+  with a new one. IDs are sequential: `0004`, `0005`, … with `down_revision`
+  pointing to the previous one.
+- Every migration has a working `downgrade`; the round-trip test checks it.
+- CHECK constraints must never evaluate to NULL (NULL counts as a pass):
+  write `col IS NOT NULL AND col > 0`, not `col > 0`.
+
+```bash
+venv/bin/alembic history                                  # list migrations (files only, no database)
+venv/bin/alembic current                                  # version the app database is at
+venv/bin/alembic upgrade head                             # apply new migrations to the app database
+venv/bin/alembic downgrade -1                             # undo the latest migration
+venv/bin/alembic upgrade head --sql                       # print the SQL without running it
+```
+
+Claude runs `alembic` commands that touch the app database (`current`,
+`upgrade`, `downgrade`, `stamp`) only when CS asks.
+
 ## Tests
 
 - DB tests use `market_sway_test` on the same Postgres server (`tests/conftest.py`):
-  rebuilt from `db/init/*.sql` each run, and tables emptied before each test.
+  rebuilt by running the migrations to the latest version each run (R-TEST-1),
+  and tables emptied before each test. Migration tests use a second, empty
+  database, `market_sway_test_migrations` (`empty_db_engine` fixture).
   Use the `engine` fixture and the helpers in `tests/db_helpers.py`.
 - Without Postgres, DB tests are skipped; `REQUIRE_TEST_DB=1` makes them fail instead (CI).
 - Deterministic only: no network (never call yfinance or aggregators; fake them),

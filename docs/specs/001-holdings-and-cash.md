@@ -7,7 +7,7 @@
 | **Code written by** | CS (holdings and cash logic); Claude (tests, seed data) |
 | **Depends on** | 011 (Alembic and portfolio owners): the schema change below |
 | **Implements** | R-HOLD-1–3, R-CASH-1–3 from `000-project.md` |
-| **Last updated** | 2026-12-09 |
+| **Last updated** | 2026-12-10 |
 
 ## Goal
 
@@ -27,6 +27,9 @@ Rules from `000-project.md` still apply; this spec adds detail.
   | `buy`, `sell` | required | required, > 0 | required, ≥ 0 | required, > 0 |
   | `dividend` | required | — | — | required, > 0 |
   | `deposit`, `withdrawal` | **none** | — | — | required, > 0 |
+
+  "—" means *ignored*: the field may be empty or hold any value, and it is never
+  used in any calculation (e.g. a broker export that fills in quantity for a dividend).
 
 - **R-TXN-2:** Amounts are always positive; the type sets the direction (R-CASH-1).
   Imports convert other sign conventions to this one.
@@ -140,6 +143,7 @@ until the MSFT sell.
 |---|---|
 | Amounts positive; type sets direction (Q1). | One convention inside the app; imports translate. |
 | Malformed transactions are rejected (Q2). | Malformed means a bug or a bad import, so fail loudly. |
+| "—" in R-TXN-1 means ignored, not must-be-empty (2026-12-10). | Broker exports often fill these fields for dividends; rejecting them would block otherwise good data. |
 | End-of-day values only (Q3). | Transactions have no times, so the order within a day is unknown. |
 | Overselling gives a negative position + warning (Q4). | Consistent with cash; numbers stay traceable to the transactions. |
 | `amount` wins over quantity × price; any difference warns (Q5). | Amount is what actually moved. |

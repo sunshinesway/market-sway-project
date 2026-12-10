@@ -14,9 +14,11 @@ TRANSACTIONS = [
 
 DIVIDENDS = [('AAPL', '2026-08-25', 8.75)]
 
+SEED_USER_NAME = 'Demo user'
+
 INSERT_PORTFOLIO = text("""
-    INSERT INTO portfolios (name)
-    VALUES (:name)
+    INSERT INTO portfolios (name, user_id)
+    VALUES (:name, :user_id)
     RETURNING id
 """)
 
@@ -31,9 +33,24 @@ def get_instrument_id(conn, symbol):
         {'symbol': symbol}
     ).scalar()
 
+def get_or_create_owner(conn):
+    """Spec 011, R-SEED-1: reuse the oldest existing user, or create "Demo user"."""
+    user_id = conn.execute(
+        text('SELECT id FROM users ORDER BY created_at, id LIMIT 1')
+    ).scalar()
+    if user_id is None:
+        user_id = conn.execute(
+            text('INSERT INTO users (display_name) VALUES (:name) RETURNING id'),
+            {'name': SEED_USER_NAME},
+        ).scalar_one()
+    return user_id
+
 def seed_portfolio(engine):
     with engine.begin() as conn:
-        portfolio_id = conn.execute(INSERT_PORTFOLIO, {'name': PORTFOLIO_NAME}).scalar()
+        user_id = get_or_create_owner(conn)
+        portfolio_id = conn.execute(
+            INSERT_PORTFOLIO, {'name': PORTFOLIO_NAME, 'user_id': user_id}
+        ).scalar()
         print(f'Created portfolio "{PORTFOLIO_NAME}" ({portfolio_id})')
 
         for symbol, date, txn_type, qty, price in TRANSACTIONS:
