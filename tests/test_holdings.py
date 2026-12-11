@@ -1,91 +1,452 @@
-"""Tests for Portfolio.calc_holdings.
+"""Spec 001: holdings and cash (app/holdings.py).
 
-Pure logic: no database, no network. Every test passes an explicit `date`,
-so results never depend on the day the tests run.
+Pure logic: no database, no network, fixed dates. Expected values are worked
+out by hand; the worked example is the table in the spec.
 
-Expected values are worked out by hand from the transactions below
-(the same trades as app/seed_portfolio.py, kept as a separate copy so that
-editing the seed script can't silently change what these tests expect).
+Transactions get small fixed IDs (uid(1) = 00000000-...-000000000001), so
+warning IDs (R-DQ-6) can be written out exactly.
 """
 from datetime import date
 from decimal import Decimal
+from uuid import UUID
 
 import pytest
 
-from app.portfolio import Portfolio
+from app.holdings import HoldingsSnapshot, InvalidTransaction, holdings_as_of, holdings_on_dates
 from app.transaction import Transaction
 
+# Every test here calls a function that doesn't exist yet. NotImplementedError
+# is the only failure this marker accepts: an AssertionError is still reported
+# as a real failure. CS: delete this marker when you start app/holdings.py.
+pytestmark = pytest.mark.xfail(
+    raises=NotImplementedError, strict=True,
+    reason='spec 001: app/holdings.py not written yet',
+)
 
-def txn(symbol, txn_date, txn_type, quantity=None, price=None, amount=None):
-    """Build a Transaction with DB-like types: date for txn_date, Decimal for numbers."""
+
+# ---- Helpers ---------------------------------------------------------------
+
+def uid(n):
+    return UUID(int=n)
+
+
+def day(iso):
+    return date.fromisoformat(iso)
+
+
+def dec(value):
+    return None if value is None else Decimal(str(value))
+
+
+def txn(n, txn_date, txn_type, symbol=None, quantity=None, price=None, amount=None):
     return Transaction(
-        id=None,
-        portfolio_id=None,
-        instrument_id=None,
-        symbol=symbol,
-        txn_date=date.fromisoformat(txn_date),
-        txn_type=txn_type,
-        quantity=None if quantity is None else Decimal(str(quantity)),
-        price=None if price is None else Decimal(str(price)),
-        amount=None if amount is None else Decimal(str(amount)),
+        id=uid(n), portfolio_id=None, instrument_id=None, symbol=symbol,
+        txn_date=day(txn_date), txn_type=txn_type,
+        quantity=dec(quantity), price=dec(price), amount=dec(amount),
     )
 
 
-# Seed history, in date order (as it would be if the DB query sorted it).
-SEED_TRANSACTIONS = [
-    txn('AAPL', '2026-06-01', 'buy', 25, 195.00),
-    txn('MSFT', '2026-06-15', 'buy', 15, 415.00),
-    txn('COST', '2026-07-01', 'buy', 10, 850.00),
-    txn('AAPL', '2026-07-20', 'buy', 10, 200.00),
-    txn('MSFT', '2026-08-10', 'sell', 5, 430.00),
-    txn('AAPL', '2026-08-25', 'dividend', amount=8.75),
+def deposit(n, d, amount):
+    return txn(n, d, 'deposit', amount=amount)
+
+
+def withdrawal(n, d, amount):
+    return txn(n, d, 'withdrawal', amount=amount)
+
+
+def buy(n, d, symbol, quantity, price, amount):
+    return txn(n, d, 'buy', symbol, quantity, price, amount)
+
+
+def sell(n, d, symbol, quantity, price, amount):
+    return txn(n, d, 'sell', symbol, quantity, price, amount)
+
+
+def dividend(n, d, symbol, amount):
+    return txn(n, d, 'dividend', symbol, amount=amount)
+
+
+def positions(**quantities):
+    return {symbol: Decimal(q) for symbol, q in quantities.items()}
+
+
+def wid(warning_type, n):
+    return f'{warning_type}:{uid(n)}'
+
+
+def summary(w):
+    """Every field except the message, whose wording is CS's to choose."""
+    return (w.id, w.type, w.start, w.end, w.symbol, w.transaction_ids)
+
+
+# ---- Worked example (spec 001) ----------------------------------------------
+
+WORKED_EXAMPLE = [
+    deposit(1, '2026-05-29', '20000.00'),
+    buy(2, '2026-06-01', 'AAPL', 25, '195.00', '4875.00'),
+    buy(3, '2026-06-15', 'MSFT', 15, '415.00', '6225.00'),
+    buy(4, '2026-07-01', 'COST', 10, '850.00', '8500.00'),
+    buy(5, '2026-07-20', 'AAPL', 10, '200.00', '2000.00'),
+    sell(6, '2026-08-10', 'MSFT', 5, '430.00', '2150.00'),
+    dividend(7, '2026-08-25', 'AAPL', '8.75'),
+    buy(8, '2026-08-25', 'AAPL', '0.04375', '200.00', '8.75'),  # reinvested
 ]
 
 
-def holdings_on(transactions, as_of):
-    portfolio = Portfolio(None, 'test', 'USD', transactions)
-    return portfolio.calc_holdings(transactions, date=date.fromisoformat(as_of))
+@pytest.mark.parametrize('as_of, expected_positions, expected_cash', [
+    pytest.param('2026-05-28', {}, '0', id='before the first transaction'),
+    pytest.param('2026-05-29', {}, '20000.00', id='deposit'),
+    pytest.param('2026-06-01', positions(AAPL='25'), '15125.00', id='first buy'),
+    pytest.param('2026-07-01', positions(AAPL='25', MSFT='15', COST='10'), '400.00', id='three positions'),
+    pytest.param('2026-07-20', positions(AAPL='35', MSFT='15', COST='10'), '-1600.00', id='cash goes negative'),
+    pytest.param('2026-08-10', positions(AAPL='35', MSFT='10', COST='10'), '550.00', id='sell, cash recovers'),
+    pytest.param('2026-08-25', positions(AAPL='35.04375', MSFT='10', COST='10'), '550.00', id='reinvested dividend'),
+])
+# Spec: R-OUT-1, R-HOLD-5, R-CASH-4, R-TXN-4
+def test_worked_example(as_of, expected_positions, expected_cash):
+    snap = holdings_as_of(WORKED_EXAMPLE, day(as_of))
+
+    assert isinstance(snap, HoldingsSnapshot)
+    assert snap.as_of == day(as_of)
+    assert snap.positions == expected_positions
+    assert snap.cash == Decimal(expected_cash)
 
 
-def test_no_transactions_means_no_holdings():
-    assert holdings_on([], '2026-12-01') == {}
+# Spec: R-MONEY-1
+def test_money_and_quantities_are_decimals():
+    snap = holdings_as_of(WORKED_EXAMPLE, day('2026-08-25'))
+    assert isinstance(snap.cash, Decimal)
+    assert all(isinstance(q, Decimal) for q in snap.positions.values())
 
 
-@pytest.mark.parametrize(
-    'as_of, expected',
-    [
-        ('2026-05-31', {}),                                       # before first trade
-        ('2026-06-01', {'AAPL': 25}),                             # trade date is inclusive
-        ('2026-06-14', {'AAPL': 25}),                             # day before MSFT buy
-        ('2026-07-01', {'AAPL': 25, 'MSFT': 15, 'COST': 10}),
-        ('2026-07-20', {'AAPL': 35, 'MSFT': 15, 'COST': 10}),     # second AAPL buy accumulates
-        ('2026-08-10', {'AAPL': 35, 'MSFT': 10, 'COST': 10}),     # partial sell reduces
-        ('2026-12-01', {'AAPL': 35, 'MSFT': 10, 'COST': 10}),     # after all activity
-    ],
-)
-def test_holdings_as_of_date(as_of, expected):
-    assert holdings_on(SEED_TRANSACTIONS, as_of) == expected
+# Spec: R-DQ-2, R-DQ-6, I-2
+def test_worked_example_negative_cash_warning():
+    before = holdings_as_of(WORKED_EXAMPLE, day('2026-07-19'))
+    during = holdings_as_of(WORKED_EXAMPLE, day('2026-07-20'))
+    after = holdings_as_of(WORKED_EXAMPLE, day('2026-08-25'))
 
-
-@pytest.mark.parametrize('txn_type', ['dividend', 'deposit', 'withdrawal'])
-def test_cash_only_transactions_do_not_change_share_counts(txn_type):
-    transactions = [
-        txn('AAPL', '2026-06-01', 'buy', 25, 195.00),
-        txn('AAPL', '2026-06-02', txn_type, amount=100.00),
+    assert before.warnings == ()
+    # Still negative on 07-20, so no end date yet.
+    assert [summary(w) for w in during.warnings] == [
+        (wid('negative_cash', 5), 'negative_cash', day('2026-07-20'), None, None, (uid(5),)),
     ]
-    assert holdings_on(transactions, '2026-12-01') == {'AAPL': 25}
-
-
-@pytest.mark.xfail(reason='Bug 3: calc_holdings discards sorted() and stops at the first later-dated row')
-def test_holdings_do_not_depend_on_transaction_order():
-    shuffled = list(reversed(SEED_TRANSACTIONS))
-    assert holdings_on(shuffled, '2026-07-01') == {'AAPL': 25, 'MSFT': 15, 'COST': 10}
-
-
-@pytest.mark.xfail(reason='Positions sold down to zero are kept as 0 entries')
-def test_fully_sold_position_is_removed():
-    transactions = [
-        txn('MSFT', '2026-06-15', 'buy', 15, 415.00),
-        txn('MSFT', '2026-08-10', 'sell', 15, 430.00),
+    # Recovered on 08-10, so the last negative day is 08-09.
+    assert [summary(w) for w in after.warnings] == [
+        (wid('negative_cash', 5), 'negative_cash', day('2026-07-20'), day('2026-08-09'), None, (uid(5),)),
     ]
-    assert holdings_on(transactions, '2026-12-01') == {}
+
+
+# ---- Order and dates (R-HOLD-1, R-HOLD-4, R-OUT-2) --------------------------
+
+@pytest.mark.parametrize('as_of', ['2026-07-20', '2026-08-25'])
+# Spec: R-HOLD-1, R-HOLD-4
+def test_transaction_order_does_not_matter(as_of):
+    in_order = holdings_as_of(WORKED_EXAMPLE, day(as_of))
+    shuffled = [WORKED_EXAMPLE[i] for i in (4, 0, 7, 2, 6, 1, 5, 3)]
+
+    assert holdings_as_of(list(reversed(WORKED_EXAMPLE)), day(as_of)) == in_order
+    assert holdings_as_of(shuffled, day(as_of)) == in_order
+
+
+# Spec: R-OUT-2, I-4
+def test_holdings_on_dates_returns_one_snapshot_per_date_in_the_callers_order():
+    dates = [day('2026-08-25'), day('2026-05-28'), day('2026-07-20')]
+
+    snaps = holdings_on_dates(WORKED_EXAMPLE, dates)
+
+    assert [s.as_of for s in snaps] == dates
+    assert snaps == [holdings_as_of(WORKED_EXAMPLE, d) for d in dates]
+
+
+# Spec: R-OUT-2
+def test_holdings_on_no_dates_is_an_empty_list():
+    assert holdings_on_dates(WORKED_EXAMPLE, []) == []
+
+
+# Spec: R-HOLD-5
+def test_empty_portfolio():
+    snap = holdings_as_of([], day('2026-06-01'))
+    assert snap.positions == {}
+    assert snap.cash == Decimal('0')
+    assert snap.warnings == ()
+
+
+# ---- Positions ----------------------------------------------------------------
+
+# Spec: R-HOLD-2
+def test_position_sold_to_zero_disappears_then_reappears_when_bought_again():
+    txns = [
+        deposit(1, '2026-06-01', '10000.00'),
+        buy(2, '2026-06-01', 'MSFT', 10, '400.00', '4000.00'),
+        sell(3, '2026-06-10', 'MSFT', 10, '410.00', '4100.00'),
+        buy(4, '2026-06-20', 'MSFT', 5, '420.00', '2100.00'),
+    ]
+
+    assert holdings_as_of(txns, day('2026-06-10')).positions == {}  # not {'MSFT': 0}
+    assert holdings_as_of(txns, day('2026-06-20')).positions == positions(MSFT='5')
+
+
+# Spec: R-HOLD-4
+def test_several_transactions_of_one_instrument_on_one_day():
+    txns = [
+        deposit(1, '2026-06-01', '10000.00'),
+        buy(2, '2026-06-01', 'AAPL', 10, '100.00', '1000.00'),
+        sell(3, '2026-06-01', 'AAPL', 3, '100.00', '300.00'),
+        buy(4, '2026-06-01', 'AAPL', 5, '100.00', '500.00'),
+    ]
+    snap = holdings_as_of(txns, day('2026-06-01'))
+    assert snap.positions == positions(AAPL='12')
+    assert snap.cash == Decimal('8800.00')
+
+
+# Spec: R-TXN-4
+def test_fractional_quantities_are_not_rounded():
+    txns = [
+        deposit(1, '2026-06-01', '100.00'),
+        buy(2, '2026-06-01', 'AAPL', '0.123456', '187.33', '23.13'),
+    ]
+    assert holdings_as_of(txns, day('2026-06-01')).positions == positions(AAPL='0.123456')
+
+
+@pytest.mark.parametrize('cash_txn', [
+    pytest.param(dividend(3, '2026-06-02', 'AAPL', '5.00'), id='dividend'),
+    pytest.param(deposit(3, '2026-06-02', '500.00'), id='deposit'),
+    pytest.param(withdrawal(3, '2026-06-02', '50.00'), id='withdrawal'),
+    # "—" in R-TXN-1 means ignored, even when a value is there.
+    pytest.param(txn(3, '2026-06-02', 'dividend', 'AAPL', 99, '1.00', '5.00'), id='dividend with quantity and price'),
+    pytest.param(txn(3, '2026-06-02', 'deposit', None, 99, '1.00', '500.00'), id='deposit with quantity and price'),
+])
+# Spec: R-HOLD-3, R-TXN-1
+def test_cash_only_transactions_do_not_change_quantities(cash_txn):
+    txns = [
+        deposit(1, '2026-06-01', '10000.00'),
+        buy(2, '2026-06-01', 'AAPL', 10, '100.00', '1000.00'),
+        cash_txn,
+    ]
+    assert holdings_as_of(txns, day('2026-06-02')).positions == positions(AAPL='10')
+
+
+# ---- Cash ---------------------------------------------------------------------
+
+# Spec: R-CASH-1, R-TXN-2
+def test_each_type_moves_cash_in_its_own_direction():
+    txns = [
+        deposit(1, '2026-06-01', '1000.00'),                      # +1000.00
+        buy(2, '2026-06-02', 'AAPL', 2, '100.00', '200.00'),      # -200.00
+        sell(3, '2026-06-03', 'AAPL', 1, '120.00', '120.00'),     # +120.00
+        dividend(4, '2026-06-04', 'AAPL', '0.50'),                # +0.50
+        withdrawal(5, '2026-06-05', '300.00'),                    # -300.00
+    ]
+    assert holdings_as_of(txns, day('2026-06-05')).cash == Decimal('620.50')
+
+
+# Spec: R-HOLD-4
+def test_deposit_and_buy_on_the_same_day_leave_no_warning():
+    # The buy is listed (and numbered) first; end-of-day cash is exactly 0.
+    txns = [
+        buy(1, '2026-06-01', 'AAPL', 10, '100.00', '1000.00'),
+        deposit(2, '2026-06-01', '1000.00'),
+    ]
+    snap = holdings_as_of(txns, day('2026-06-01'))
+    assert snap.cash == Decimal('0')
+    assert snap.warnings == ()
+
+
+# Spec: R-DQ-2
+def test_cash_negative_twice_gives_two_warnings():
+    txns = [
+        deposit(1, '2026-06-01', '100.00'),
+        withdrawal(2, '2026-06-02', '150.00'),   # -50
+        deposit(3, '2026-06-04', '100.00'),      # +50, recovered
+        withdrawal(4, '2026-06-06', '80.00'),    # -30 again
+    ]
+    snap = holdings_as_of(txns, day('2026-06-10'))
+    assert snap.cash == Decimal('-30.00')
+    assert [summary(w) for w in snap.warnings] == [
+        (wid('negative_cash', 2), 'negative_cash', day('2026-06-02'), day('2026-06-03'), None, (uid(2),)),
+        (wid('negative_cash', 4), 'negative_cash', day('2026-06-06'), None, None, (uid(4),)),
+    ]
+
+
+# Spec: R-DQ-6, I-3
+def test_negative_cash_id_uses_smallest_id_among_that_days_outflows():
+    txns = [
+        deposit(10, '2026-06-01', '100.00'),
+        deposit(1, '2026-06-02', '20.00'),       # smallest ID, but an inflow
+        withdrawal(7, '2026-06-02', '100.00'),
+        withdrawal(3, '2026-06-02', '70.00'),    # smallest outflow -> the ID
+    ]
+    snap = holdings_as_of(txns, day('2026-06-02'))
+    assert snap.cash == Decimal('-50.00')
+    assert [w.id for w in snap.warnings] == [wid('negative_cash', 3)]
+
+
+# ---- Overselling (R-HOLD-6, R-DQ-3) ------------------------------------------
+
+# Spec: R-HOLD-6, R-DQ-3
+def test_selling_more_than_held_gives_a_negative_position_and_a_warning():
+    txns = [
+        deposit(1, '2026-06-01', '10000.00'),
+        buy(2, '2026-06-01', 'AAPL', 10, '100.00', '1000.00'),
+        sell(3, '2026-06-02', 'AAPL', 15, '100.00', '1500.00'),
+        buy(4, '2026-06-05', 'AAPL', 5, '100.00', '500.00'),
+    ]
+
+    during = holdings_as_of(txns, day('2026-06-02'))
+    assert during.positions == positions(AAPL='-5')
+    assert [summary(w) for w in during.warnings] == [
+        (wid('negative_position', 3), 'negative_position', day('2026-06-02'), None, 'AAPL', (uid(3),)),
+    ]
+
+    # Bought back to exactly 0: the position disappears and the stretch ends.
+    after = holdings_as_of(txns, day('2026-06-05'))
+    assert after.positions == {}
+    assert [summary(w) for w in after.warnings] == [
+        (wid('negative_position', 3), 'negative_position', day('2026-06-02'), day('2026-06-04'), 'AAPL', (uid(3),)),
+    ]
+
+
+# Spec: R-DQ-6, I-3
+def test_negative_position_id_uses_smallest_id_among_that_days_sells():
+    txns = [
+        deposit(10, '2026-06-01', '10000.00'),
+        buy(11, '2026-06-01', 'AAPL', 10, '100.00', '1000.00'),
+        buy(2, '2026-06-02', 'AAPL', 1, '100.00', '100.00'),      # smallest ID, but a buy
+        sell(8, '2026-06-02', 'AAPL', 6, '100.00', '600.00'),
+        sell(4, '2026-06-02', 'AAPL', 6, '100.00', '600.00'),     # smallest sell -> the ID
+    ]
+    snap = holdings_as_of(txns, day('2026-06-02'))
+    assert snap.positions == positions(AAPL='-1')
+    assert [w.id for w in snap.warnings] == [wid('negative_position', 4)]
+
+
+# ---- Amount mismatch (R-CASH-4, R-DQ-4) --------------------------------------
+
+@pytest.mark.parametrize('trade', [buy, sell])
+# Spec: R-CASH-4, R-DQ-4
+def test_amount_mismatch_uses_the_amount_and_warns(trade):
+    txns = [
+        deposit(1, '2026-06-01', '10000.00'),
+        buy(2, '2026-06-01', 'AAPL', 20, '100.00', '2000.00'),
+        trade(3, '2026-06-02', 'AAPL', 10, '100.00', '1000.50'),   # 10 x 100.00 = 1000.00
+    ]
+    snap = holdings_as_of(txns, day('2026-06-02'))
+
+    expected_cash = {'buy': '6999.50', 'sell': '9000.50'}[trade.__name__]   # 8000.00 -/+ 1000.50
+    assert snap.cash == Decimal(expected_cash)
+    assert [summary(w) for w in snap.warnings] == [
+        (wid('amount_mismatch', 3), 'amount_mismatch', day('2026-06-02'), None, 'AAPL', (uid(3),)),
+    ]
+    assert snap.warnings[0].message.strip()
+
+
+@pytest.mark.parametrize('quantity, price, amount, warns', [
+    # Spec example: 0.123456 x 187.33 = 23.12701248, rounds to 23.13.
+    pytest.param('0.123456', '187.33', '23.13', False, id='rounds to the amount'),
+    pytest.param('0.123456', '187.33', '23.12', True, id='one cent off'),
+    # 1 x 0.125 = 0.125: half-up gives 0.13. (Python's default rounding,
+    # half-even, would give 0.12.)
+    pytest.param('1', '0.125', '0.13', False, id='half-up'),
+    pytest.param('1', '0.125', '0.12', True, id='not half-even'),
+])
+# Spec: R-DQ-4
+def test_amount_mismatch_compares_against_quantity_times_price_rounded_half_up(quantity, price, amount, warns):
+    txns = [
+        deposit(1, '2026-06-01', '100.00'),
+        buy(2, '2026-06-01', 'AAPL', quantity, price, amount),
+    ]
+    snap = holdings_as_of(txns, day('2026-06-01'))
+    assert [w.type for w in snap.warnings] == (['amount_mismatch'] if warns else [])
+
+
+# Spec: R-OUT-1
+def test_warnings_after_as_of_are_not_included():
+    txns = [
+        deposit(1, '2026-06-01', '10000.00'),
+        buy(2, '2026-06-10', 'AAPL', 10, '100.00', '1000.01'),
+    ]
+    assert holdings_as_of(txns, day('2026-06-05')).warnings == ()
+    assert [w.type for w in holdings_as_of(txns, day('2026-06-10')).warnings] == ['amount_mismatch']
+
+
+# ---- Dividend not held (R-DQ-5) ------------------------------------------------
+
+# Spec: R-DQ-5
+def test_dividend_on_an_instrument_never_held():
+    txns = [
+        deposit(1, '2026-06-01', '100.00'),
+        dividend(2, '2026-06-05', 'MSFT', '3.00'),
+    ]
+    snap = holdings_as_of(txns, day('2026-06-05'))
+    assert snap.cash == Decimal('103.00')   # still counted (R-DQ-1: warn, don't drop)
+    assert snap.positions == {}
+    assert [summary(w) for w in snap.warnings] == [
+        (wid('dividend_not_held', 2), 'dividend_not_held', day('2026-06-05'), None, 'MSFT', (uid(2),)),
+    ]
+
+
+# Spec: R-DQ-5
+def test_dividend_after_the_position_was_sold_out():
+    txns = [
+        deposit(1, '2026-06-01', '1000.00'),
+        buy(2, '2026-06-01', 'MSFT', 1, '400.00', '400.00'),
+        sell(3, '2026-06-10', 'MSFT', 1, '400.00', '400.00'),
+        dividend(4, '2026-06-15', 'MSFT', '0.75'),
+    ]
+    snap = holdings_as_of(txns, day('2026-06-15'))
+    assert [w.id for w in snap.warnings] == [wid('dividend_not_held', 4)]
+
+
+# ---- Malformed transactions (R-TXN-1, R-TXN-3, I-1) ----------------------------
+
+MALFORMED = [
+    # Instrument (the symbol)
+    pytest.param(txn(9, '2026-06-01', 'buy', None, 10, '100.00', '1000.00'), id='buy, no instrument'),
+    pytest.param(txn(9, '2026-06-01', 'sell', None, 10, '100.00', '1000.00'), id='sell, no instrument'),
+    pytest.param(txn(9, '2026-06-01', 'dividend', None, amount='5.00'), id='dividend, no instrument'),
+    pytest.param(txn(9, '2026-06-01', 'deposit', 'AAPL', amount='100.00'), id='deposit with instrument'),
+    pytest.param(txn(9, '2026-06-01', 'withdrawal', 'AAPL', amount='100.00'), id='withdrawal with instrument'),
+    # Quantity: required, > 0 for buy and sell
+    pytest.param(txn(9, '2026-06-01', 'buy', 'AAPL', None, '100.00', '1000.00'), id='buy, no quantity'),
+    pytest.param(txn(9, '2026-06-01', 'buy', 'AAPL', 0, '100.00', '1000.00'), id='buy, quantity 0'),
+    pytest.param(txn(9, '2026-06-01', 'sell', 'AAPL', -5, '100.00', '500.00'), id='sell, negative quantity'),
+    # Price: required, >= 0 for buy and sell
+    pytest.param(txn(9, '2026-06-01', 'buy', 'AAPL', 10, None, '1000.00'), id='buy, no price'),
+    pytest.param(txn(9, '2026-06-01', 'sell', 'AAPL', 10, '-1.00', '1000.00'), id='sell, negative price'),
+    # Amount: required, > 0 for every type
+    pytest.param(txn(9, '2026-06-01', 'buy', 'AAPL', 10, '100.00', None), id='buy, no amount'),
+    pytest.param(txn(9, '2026-06-01', 'sell', 'AAPL', 10, '100.00', '0'), id='sell, amount 0'),
+    pytest.param(txn(9, '2026-06-01', 'dividend', 'AAPL', amount='-5.00'), id='dividend, negative amount'),
+    pytest.param(txn(9, '2026-06-01', 'deposit', amount=None), id='deposit, no amount'),
+    pytest.param(txn(9, '2026-06-01', 'withdrawal', amount='0'), id='withdrawal, amount 0'),
+    # Type: not one of the five in R-TXN-1
+    pytest.param(txn(9, '2026-06-01', 'transfer', amount='100.00'), id='unknown type'),
+]
+
+
+@pytest.mark.parametrize('bad', MALFORMED)
+# Spec: R-TXN-1, R-TXN-3
+def test_malformed_transaction_is_rejected(bad):
+    txns = [deposit(1, '2026-05-29', '20000.00'), bad]
+
+    with pytest.raises(InvalidTransaction) as excinfo:
+        holdings_as_of(txns, day('2026-06-30'))
+
+    problems = excinfo.value.problems
+    assert [txn_id for txn_id, _ in problems] == [uid(9)]
+    assert problems[0][1].strip()   # says what's wrong
+
+
+# Spec: R-TXN-3, I-1
+def test_every_malformed_transaction_is_listed_not_just_the_first():
+    txns = [
+        deposit(1, '2026-05-29', '20000.00'),
+        txn(4, '2026-06-01', 'buy', 'AAPL', None, '100.00', '1000.00'),
+        buy(5, '2026-06-02', 'AAPL', 1, '100.00', '100.00'),
+        txn(9, '2026-06-03', 'deposit', amount='0'),
+    ]
+
+    with pytest.raises(InvalidTransaction) as excinfo:
+        holdings_as_of(txns, day('2026-06-30'))
+
+    assert {txn_id for txn_id, _ in excinfo.value.problems} == {uid(4), uid(9)}

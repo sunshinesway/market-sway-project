@@ -7,7 +7,7 @@
 | **Code written by** | CS (holdings and cash logic); Claude (tests, seed data) |
 | **Depends on** | 011 (Alembic and portfolio owners): the schema change below |
 | **Implements** | R-HOLD-1–3, R-CASH-1–3 from `000-project.md` |
-| **Last updated** | 2026-12-10 |
+| **Last updated** | 2026-12-11 |
 
 ## Goal
 
@@ -73,6 +73,47 @@ Rules from `000-project.md` still apply; this spec adds detail.
 - **R-OUT-2:** For a list of dates chosen by the caller (e.g. trading days for
   returns): the same result for each date.
 
+## Interface
+
+Module `app/holdings.py`: plain functions over a list of `app.transaction.Transaction`,
+in any order, with no database access. Positions are keyed by symbol, and the
+"instrument" in R-TXN-1 is the transaction's `symbol`.
+
+```python
+@dataclass(frozen=True)
+class DataWarning:                     # R-DQ-1
+    id: str                            # '<type>:<transaction id>' (R-DQ-6)
+    type: str                          # 'negative_cash' | 'negative_position' | 'amount_mismatch' | 'dividend_not_held'
+    start: date
+    end: date | None                   # stretches only: last negative day, or None if still negative at as_of
+    symbol: str | None                 # None for negative_cash
+    transaction_ids: tuple             # the transaction(s) that caused it
+    message: str                       # plain English
+
+@dataclass(frozen=True)
+class HoldingsSnapshot:                # R-OUT-1
+    as_of: date
+    positions: dict[str, Decimal]      # non-zero only; may be negative (R-HOLD-6)
+    cash: Decimal
+    warnings: tuple[DataWarning, ...]  # those starting on or before as_of, in date order
+
+class InvalidTransaction(ValueError):  # R-TXN-3
+    problems: list[tuple[UUID, str]]   # (transaction id, what's wrong)
+
+def holdings_as_of(transactions, as_of: date) -> HoldingsSnapshot
+def holdings_on_dates(transactions, dates: list[date]) -> list[HoldingsSnapshot]  # R-OUT-2
+```
+
+- **I-1:** `InvalidTransaction` is raised once, listing **every** transaction that
+  breaks R-TXN-1, so one run shows the whole cleanup list.
+- **I-2:** A warning reflects only what is known as of the date: a stretch still
+  negative at `as_of` has `end = None`.
+- **I-3:** When several transactions on the day a stretch starts push it below 0,
+  the warning's ID uses the one with the **smallest ID** among that day's
+  transactions that moved it down (buys and withdrawals for cash, sells for a
+  position). Arbitrary, but stable.
+- **I-4:** `holdings_on_dates` returns one snapshot per date, in the caller's order.
+
 ## Worked example
 
 The seed portfolio, plus the deposit it was missing and a reinvested dividend.
@@ -121,6 +162,8 @@ until the MSFT sell.
 
 - Prices and valuation (spec 002), returns (006), risk (007).
 - Fees, splits, cost basis.
+- Other transaction types, such as in-kind transfers (shares moved between
+  brokers). Until then, any type not in R-TXN-1 is rejected.
 - **Reviewing warnings** (accept, or reject by excluding the transaction): post-v1,
   for all warning types (see Decisions).
 - Reading transactions from the database or CSV. This logic takes transactions as
@@ -130,7 +173,7 @@ until the MSFT sell.
 
 - **Schema** (in spec 011): `transactions.instrument_id` must allow `NULL` for
   deposits and withdrawals, with a `CHECK` enforcing R-TXN-1.
-- **`app/portfolio.py`:** `Portfolio.calc_holdings` is replaced by the new logic.
+- **New `app/holdings.py`** (see Interface). **`app/portfolio.py`:** `Portfolio.calc_holdings` is replaced by the new logic.
   `reconstruct_holdings` is updated to use it.
 - **`tests/test_holdings.py`:** written before the spec. It's replaced by tests for
   this spec; its two xfail cases are covered by R-HOLD-1 and R-HOLD-2.
@@ -155,6 +198,8 @@ until the MSFT sell.
 | Schema changes go through Alembic, set up in spec 011 together with portfolio owners (Q9, Q10). | Versioned, repeatable schema changes; more are coming. |
 | Plain Python functions over a list of transactions, no database access. *(CS may change the design while writing it.)* | Fast tests with no setup; reusable by CSV import and the API. |
 | One pass in date order computes holdings, cash and warnings together. *(CS may change.)* | All three come from the same pass; separate passes could disagree. |
+| Interface I-1 to I-4 (2026-12-11). | List every bad row (like migration 0003); stable IDs; results in the caller's order. |
+| `Transaction` is a frozen dataclass (2026-12-11). | Can't be changed by accident; compares by value in tests. |
 
 ## Open questions
 
