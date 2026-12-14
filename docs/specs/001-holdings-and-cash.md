@@ -7,7 +7,7 @@
 | **Code written by** | CS (holdings and cash logic); Claude (tests, seed data) |
 | **Depends on** | 011 (Alembic and portfolio owners): the schema change below |
 | **Implements** | R-HOLD-1–3, R-CASH-1–3 from `000-project.md` |
-| **Last updated** | 2026-12-11 |
+| **Last updated** | 2026-12-14 |
 
 ## Goal
 
@@ -51,7 +51,7 @@ Rules from `000-project.md` still apply; this spec adds detail.
 - **R-DQ-1:** Problems in otherwise valid data are reported as warnings, never
   errors, so imported data with gaps can still be viewed. Each warning has a
   type, the date it starts, the instrument (if any), the transaction(s) that
-  caused it, and a plain-English message.
+  caused it (if any: see R-DQ-6), and a plain-English message.
 - **R-DQ-2 `negative_cash`:** one warning for each stretch of days when
   end-of-day cash is below 0, giving its start date and, if cash recovered, its
   last negative day.
@@ -62,10 +62,16 @@ Rules from `000-project.md` still apply; this spec adds detail.
   23.1270… rounds to 23.13: an amount of 23.13 is fine, 23.12 warns.
 - **R-DQ-5 `dividend_not_held`:** a dividend for an instrument with no position
   on that date.
-- **R-DQ-6:** Every warning has a stable ID built from its type and the ID of
-  the transaction that caused it (for a stretch, the transaction that started
-  it). The same data always produces the same ID, so a later review step can
-  attach to it.
+- **R-DQ-6:** Every warning has a stable ID: the same data always produces the
+  same ID, so a later review step can attach to it. *(Revised 2026-12-14.)*
+
+  | Type | ID | Transactions |
+  |---|---|---|
+  | `negative_cash` | `negative_cash:<start date>` | none: a balance over time, often fixed by a *missing* transaction |
+  | `negative_position` | `negative_position:<symbol>:<start date>` | every transaction in that symbol on the start date (I-5) |
+  | `amount_mismatch`, `dividend_not_held` | `<type>:<transaction id>` | that transaction |
+
+  Dates are ISO (`2026-07-20`). E.g. `negative_position:AAPL:2026-06-02`.
 
 ### Output
 - **R-OUT-1:** For a date *D*: the non-zero positions (instrument → quantity),
@@ -82,12 +88,12 @@ in any order, with no database access. Positions are keyed by symbol, and the
 ```python
 @dataclass(frozen=True)
 class DataWarning:                     # R-DQ-1
-    id: str                            # '<type>:<transaction id>' (R-DQ-6)
+    id: str                            # see R-DQ-6
     type: str                          # 'negative_cash' | 'negative_position' | 'amount_mismatch' | 'dividend_not_held'
     start: date
     end: date | None                   # stretches only: last negative day, or None if still negative at as_of
     symbol: str | None                 # None for negative_cash
-    transaction_ids: tuple             # the transaction(s) that caused it
+    transaction_ids: tuple             # sorted by ID; () for negative_cash (R-DQ-6, I-5)
     message: str                       # plain English
 
 @dataclass(frozen=True)
@@ -108,11 +114,13 @@ def holdings_on_dates(transactions, dates: list[date]) -> list[HoldingsSnapshot]
   breaks R-TXN-1, so one run shows the whole cleanup list.
 - **I-2:** A warning reflects only what is known as of the date: a stretch still
   negative at `as_of` has `end = None`.
-- **I-3:** When several transactions on the day a stretch starts push it below 0,
-  the warning's ID uses the one with the **smallest ID** among that day's
-  transactions that moved it down (buys and withdrawals for cash, sells for a
-  position). Arbitrary, but stable.
+- **I-3:** *Removed (2026-12-14).* Was: a stretch's ID uses the smallest-ID
+  transaction that moved it down that day. Stretch IDs now use the start date
+  (R-DQ-6), so no tie-breaker is needed.
 - **I-4:** `holdings_on_dates` returns one snapshot per date, in the caller's order.
+- **I-5:** A `negative_position` warning's `transaction_ids` are **all** of that
+  symbol's transactions on the stretch's start date (buys and sells), sorted by
+  ID. The transaction that ends a stretch is not included.
 
 ## Worked example
 
@@ -194,11 +202,12 @@ until the MSFT sell.
 | Dividend not held: warn in v1. Accept/reject review of **all** warnings post-v1; rejecting marks the transaction excluded (with who, when, why), never deletes it (Q7). | Keeps the audit trail; one review flow instead of one per warning type. |
 | The caller chooses the dates for day-by-day results (Q8). | The returns spec decides which dates matter. |
 | Mismatch compares against quantity × price rounded to cents, half-up (Q11). | Brokers charge whole cents; exact comparison would flag most fractional-share trades. |
-| Warning IDs = type + causing transaction ID (Q12). | Lets the post-v1 review attach to warnings without reworking them. |
+| Warning IDs = type + causing transaction ID (Q12). *Revised 2026-12-14 for stretches, below.* | Lets the post-v1 review attach to warnings without reworking them. |
 | Schema changes go through Alembic, set up in spec 011 together with portfolio owners (Q9, Q10). | Versioned, repeatable schema changes; more are coming. |
 | Plain Python functions over a list of transactions, no database access. *(CS may change the design while writing it.)* | Fast tests with no setup; reusable by CSV import and the API. |
 | One pass in date order computes holdings, cash and warnings together. *(CS may change.)* | All three come from the same pass; separate passes could disagree. |
 | Interface I-1 to I-4 (2026-12-11). | List every bad row (like migration 0003); stable IDs; results in the caller's order. |
+| Stretch warnings identified by subject and start date; I-3 removed; I-5 added (2026-12-14). | Negative cash is a balance over time, often caused by a missing deposit, so no single transaction is "the cause". For a position, a reviewer sees all of that day's activity in the symbol and picks the wrong one. |
 | `Transaction` is a frozen dataclass (2026-12-11). | Can't be changed by accident; compares by value in tests. |
 
 ## Open questions
