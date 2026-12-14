@@ -6,9 +6,16 @@ are CS's to write: replace each `raise NotImplementedError`.
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from operator import attrgetter
 from uuid import UUID
+from itertools import groupby
 
-from .transaction import Transaction
+from sqlalchemy import FallbackAsyncAdaptedQueuePool
+from sqlalchemy.sql.expression import true
+from sqlalchemy.util.langhelpers import symbol
+
+# from sqlalchemy.sql.operators import as_
+from transaction import Transaction
 
 
 @dataclass(frozen=True)
@@ -41,9 +48,171 @@ class InvalidTransaction(ValueError):
         super().__init__('Invalid transactions (spec 001, R-TXN-1):\n' + '\n'.join(lines))
 
 
+def reset_warning_checks(n_c, n_p, a_m, d_n_h):
+    n_c = [False, 0, []] # Bool, start_date, (ids)
+    n_p = {} # symbol: [bool, start_date, end_date, (ids)]
+    a_m = [False, 0, 0] # Bool, symbol, date, (id)
+    d_n_h = [False, 0, 0, 0] # Bool, symbol, date, (id)
+
+def warning_checks(curr_day, cash, pos, n_c, n_p, a_m, d_n_h):
+    # negative_cash
+        if n_c < 0:
+    # negative_positions
+    
+    # amount_mismatch: check amount = quantity * price
+    check_amt = round(t.quantity * t.price, 2)
+    if check_amt != t.amount:
+        a_m = True
+
+    # dividend_not_held
+    
+
 def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnapshot:
-    raise NotImplementedError
+    sort_trans = sorted(transactions, key=attrgetter('txn_date'))
+
+    negative_cash = [False, 0, []] # Bool, start_date, (ids)
+    negative_positions = {} # symbol: [bool, start_date, end_date, (ids)]
+    amt_mismatch = [False, 0, 0] # Bool, symbol, date, (id)
+    div_not_held = [False, 0, 0, 0] # Bool, symbol, date, (id)
+
+    snap_positions = dict()
+    snap_cash = 0
+    
+    for day, same_day in groupby(sort_trans, key=attrgetter('txn_date')):
+        if day > as_of: break
+        curr_day = []
+        
+        for t in same_day:
+            curr_day.append(t)
+            
+            if t.txn_date <= as_of and t.amount: # ignore transaction otherwise                  
+                    
+                # calc cash
+                if t.txn_type in ['deposit', 'dividend', 'sell']:
+                    snap_cash += t.amount
+                    
+                elif t.txn_type in  ['withdrawal', 'buy']:
+                    snap_cash -= t.amount
+                else: # error
+                    continue  
+
+                if t.txn_type in ['buy', 'sell'] and t.quantity and t.symbol:                  
+                    if not snap_positions[t.symbol]:
+                        snap_positions[t.symbol] = 0
+                    
+                    if t.txn_type == 'buy':
+                        snap_positions[t.symbol] += t.quantity
+                    elif t.txn_type == 'sell':
+                        snap_positions[t.symbol] -= t.quantity
+
+        # check state
+        warning_checks(curr_day, snap_cash, snap_positions, negative_cash, negative_positions, amt_mismatch, div_not_held)
+        
+        reset_warning_checks(negative_cash, negative_positions, amt_mismatch, div_not_held)
+        
+    return HoldingsSnapshot(as_of, {}, Decimal(0), ())
+
+    # snap_positions = dict(str, Decimal)
+    # snap_cash = 0
+
+    # for t in transactions:
+    #     if t.txn_date <= as_of and t.amount: # ignore transaction otherwise
+    #         if t.txn_type in ['deposit', 'dividend', 'sell']:
+    #             snap_cash += t.amount
+    #         elif t.txn_type in  ['withdrawal', 'buy']:
+    #             snap_cash -= t.amount
+    #         else: # error
+    #             continue
+
+    #         if snap_cash < 0:
+                
+
+    #         if t.quantity and t.symbol:
+    #             if not snap_positions[t.symbol]:
+    #                 snap_positions[t.symbol] = 0
+                    
+    #             if t.txn_type == 'buy':
+    #                 snap_positions[t.symbol] += t.quantity
+    #             elif t.txn_type == 'sell':
+    #                 snap_positions[t.symbol] -= t.quantity
+
+            
+
+                    
+        
+    # raise NotImplementedError
 
 
 def holdings_on_dates(transactions: list[Transaction], dates: list[date]) -> list[HoldingsSnapshot]:
     raise NotImplementedError
+
+
+# def uid(n):
+#     return UUID(int=n)
+
+
+# def day(iso):
+#     return date.fromisoformat(iso)
+
+
+# def dec(value):
+#     return None if value is None else Decimal(str(value))
+
+
+# def txn(n, txn_date, txn_type, symbol=None, quantity=None, price=None, amount=None):
+#     return Transaction(
+#         id=uid(n), portfolio_id=None, instrument_id=None, symbol=symbol,
+#         txn_date=day(txn_date), txn_type=txn_type,
+#         quantity=dec(quantity), price=dec(price), amount=dec(amount),
+#     )
+
+
+# def deposit(n, d, amount):
+#     return txn(n, d, 'deposit', amount=amount)
+
+
+# def withdrawal(n, d, amount):
+#     return txn(n, d, 'withdrawal', amount=amount)
+
+
+# def buy(n, d, symbol, quantity, price, amount):
+#     return txn(n, d, 'buy', symbol, quantity, price, amount)
+
+
+# def sell(n, d, symbol, quantity, price, amount):
+#     return txn(n, d, 'sell', symbol, quantity, price, amount)
+
+
+# def dividend(n, d, symbol, amount):
+#     return txn(n, d, 'dividend', symbol, amount=amount)
+
+
+# def positions(**quantities):
+#     return {symbol: Decimal(q) for symbol, q in quantities.items()}
+
+
+# def wid(warning_type, n):
+#     return f'{warning_type}:{uid(n)}'
+
+
+# def summary(w):
+#     """Every field except the message, whose wording is CS's to choose."""
+#     return (w.id, w.type, w.start, w.end, w.symbol, w.transaction_ids)
+
+
+# WORKED_EXAMPLE = [
+#     deposit(1, '2026-05-29', '20000.00'),
+#     buy(2, '2026-06-01', 'AAPL', 25, '195.00', '4875.00'),
+#     buy(3, '2026-06-15', 'MSFT', 15, '415.00', '6225.00'),
+#     buy(4, '2026-07-01', 'COST', 10, '850.00', '8500.00'),
+#     buy(5, '2026-07-20', 'AAPL', 10, '200.00', '2000.00'),
+#     sell(6, '2026-08-10', 'MSFT', 5, '430.00', '2150.00'),
+#     dividend(7, '2026-08-25', 'AAPL', '8.75'),
+#     buy(8, '2026-08-25', 'AAPL', '0.04375', '200.00', '8.75'),  # reinvested
+# ]
+
+# shuffled = [WORKED_EXAMPLE[i] for i in (4, 0, 7, 2, 6, 1, 5, 3)]
+
+# holdings_as_of(WORKED_EXAMPLE, day('2026-08-25'))
+# print()
+# holdings_as_of(shuffled, day('2026-08-25'))
