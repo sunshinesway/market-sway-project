@@ -144,8 +144,6 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
                         snap_positions[t.symbol] += t.quantity
                     elif t.txn_type == 'sell':
                         snap_positions[t.symbol] -= t.quantity
-                        if snap_positions[t.symbol] == 0: # remove from snap_postions
-                            snap_positions.pop(t.symbol)
 
                     # amount_mismatch: check amount = quantity * price
                     check_amt = (t.quantity * t.price).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
@@ -160,10 +158,14 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
         # check state, add any completed warnings
         closed_warnings.extend(open_warning_checks(open_warnings, curr_day, snap_cash, snap_positions))
 
+        # remove 0 positions at EOD
+        for symbol in list(snap_positions.keys()):
+            if snap_positions[symbol] == 0: snap_positions.pop(symbol)
+
     # add remaining open warnings
     for warning in open_warnings.values():
         closed_warnings.append(warning)
-        
+
     # warnings should be returned in order of start date
     sorted_warnings = sorted(closed_warnings, key=attrgetter('start'))
 
@@ -173,4 +175,3 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
 
 def holdings_on_dates(transactions: list[Transaction], dates: list[date]) -> list[HoldingsSnapshot]:
     raise NotImplementedError
-
