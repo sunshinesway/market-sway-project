@@ -15,9 +15,7 @@ class Transaction:
     Spec 001, R-TXN-1: symbol and instrument_id are None for deposits and
     withdrawals; quantity and price are ignored for non-trades.
     """
-    # cash_types = ['deposit', 'withdrawal', 'dividend']
-    # share_types = ['buy', 'sell']
-    
+
     id: UUID | None
     portfolio_id: UUID | None
     instrument_id: UUID | None

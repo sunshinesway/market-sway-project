@@ -15,13 +15,13 @@ import pytest
 from app.holdings import HoldingsSnapshot, InvalidTransaction, holdings_as_of, holdings_on_dates
 from app.transaction import Transaction
 
-# Every test here calls a function that doesn't exist yet. NotImplementedError
-# is the only failure this marker accepts: an AssertionError is still reported
-# as a real failure. CS: delete this marker when you start app/holdings.py.
-pytestmark = pytest.mark.xfail(
-    raises=NotImplementedError, strict=True,
-    reason='spec 001: app/holdings.py not written yet',
-)
+# # Every test here calls a function that doesn't exist yet. NotImplementedError
+# # is the only failure this marker accepts: an AssertionError is still reported
+# # as a real failure. CS: delete this marker when you start app/holdings.py.
+# pytestmark = pytest.mark.xfail(
+#     raises=NotImplementedError, strict=True,
+#     reason='spec 001: app/holdings.py not written yet',
+# )
 
 
 # ---- Helpers ---------------------------------------------------------------
