@@ -71,7 +71,16 @@ def positions(**quantities):
 
 
 def wid(warning_type, n):
+    """ID of a warning caused by one transaction (R-DQ-6)."""
     return f'{warning_type}:{uid(n)}'
+
+
+def cash_wid(start):
+    return f'negative_cash:{start}'
+
+
+def position_wid(symbol, start):
+    return f'negative_position:{symbol}:{start}'
 
 
 def summary(w):
@@ -128,11 +137,11 @@ def test_worked_example_negative_cash_warning():
     assert before.warnings == ()
     # Still negative on 07-20, so no end date yet.
     assert [summary(w) for w in during.warnings] == [
-        (wid('negative_cash', 5), 'negative_cash', day('2026-07-20'), None, None, (uid(5),)),
+        (cash_wid('2026-07-20'), 'negative_cash', day('2026-07-20'), None, None, ()),
     ]
     # Recovered on 08-10, so the last negative day is 08-09.
     assert [summary(w) for w in after.warnings] == [
-        (wid('negative_cash', 5), 'negative_cash', day('2026-07-20'), day('2026-08-09'), None, (uid(5),)),
+        (cash_wid('2026-07-20'), 'negative_cash', day('2026-07-20'), day('2026-08-09'), None, ()),
     ]
 
 
@@ -263,22 +272,24 @@ def test_cash_negative_twice_gives_two_warnings():
     snap = holdings_as_of(txns, day('2026-06-10'))
     assert snap.cash == Decimal('-30.00')
     assert [summary(w) for w in snap.warnings] == [
-        (wid('negative_cash', 2), 'negative_cash', day('2026-06-02'), day('2026-06-03'), None, (uid(2),)),
-        (wid('negative_cash', 4), 'negative_cash', day('2026-06-06'), None, None, (uid(4),)),
+        (cash_wid('2026-06-02'), 'negative_cash', day('2026-06-02'), day('2026-06-03'), None, ()),
+        (cash_wid('2026-06-06'), 'negative_cash', day('2026-06-06'), None, None, ()),
     ]
 
 
-# Spec: R-DQ-6, I-3
-def test_negative_cash_id_uses_smallest_id_among_that_days_outflows():
+# Spec: R-DQ-6
+def test_negative_cash_warning_names_the_day_not_a_transaction():
+    # Several transactions on the day cash goes negative: the warning still
+    # lists none of them, and its ID is the start date.
     txns = [
         deposit(10, '2026-06-01', '100.00'),
-        deposit(1, '2026-06-02', '20.00'),       # smallest ID, but an inflow
+        deposit(1, '2026-06-02', '20.00'),
         withdrawal(7, '2026-06-02', '100.00'),
-        withdrawal(3, '2026-06-02', '70.00'),    # smallest outflow -> the ID
+        withdrawal(3, '2026-06-02', '70.00'),
     ]
     snap = holdings_as_of(txns, day('2026-06-02'))
     assert snap.cash == Decimal('-50.00')
-    assert [w.id for w in snap.warnings] == [wid('negative_cash', 3)]
+    assert [(w.id, w.transaction_ids) for w in snap.warnings] == [(cash_wid('2026-06-02'), ())]
 
 
 # ---- Overselling (R-HOLD-6, R-DQ-3) ------------------------------------------
@@ -295,29 +306,33 @@ def test_selling_more_than_held_gives_a_negative_position_and_a_warning():
     during = holdings_as_of(txns, day('2026-06-02'))
     assert during.positions == positions(AAPL='-5')
     assert [summary(w) for w in during.warnings] == [
-        (wid('negative_position', 3), 'negative_position', day('2026-06-02'), None, 'AAPL', (uid(3),)),
+        (position_wid('AAPL', '2026-06-02'), 'negative_position', day('2026-06-02'), None, 'AAPL', (uid(3),)),
     ]
 
     # Bought back to exactly 0: the position disappears and the stretch ends.
     after = holdings_as_of(txns, day('2026-06-05'))
     assert after.positions == {}
     assert [summary(w) for w in after.warnings] == [
-        (wid('negative_position', 3), 'negative_position', day('2026-06-02'), day('2026-06-04'), 'AAPL', (uid(3),)),
+        (position_wid('AAPL', '2026-06-02'), 'negative_position', day('2026-06-02'), day('2026-06-04'), 'AAPL', (uid(3),)),
     ]
 
 
-# Spec: R-DQ-6, I-3
-def test_negative_position_id_uses_smallest_id_among_that_days_sells():
+# Spec: R-DQ-6, I-5
+def test_negative_position_lists_every_transaction_in_that_symbol_on_the_start_day():
     txns = [
         deposit(10, '2026-06-01', '10000.00'),
-        buy(11, '2026-06-01', 'AAPL', 10, '100.00', '1000.00'),
-        buy(2, '2026-06-02', 'AAPL', 1, '100.00', '100.00'),      # smallest ID, but a buy
+        buy(11, '2026-06-01', 'AAPL', 10, '100.00', '1000.00'),   # earlier day: not listed
         sell(8, '2026-06-02', 'AAPL', 6, '100.00', '600.00'),
-        sell(4, '2026-06-02', 'AAPL', 6, '100.00', '600.00'),     # smallest sell -> the ID
+        buy(2, '2026-06-02', 'AAPL', 1, '100.00', '100.00'),      # a buy that day: listed
+        sell(4, '2026-06-02', 'AAPL', 6, '100.00', '600.00'),
+        buy(1, '2026-06-02', 'MSFT', 1, '100.00', '100.00'),      # other symbol: not listed
+        deposit(3, '2026-06-02', '50.00'),                         # cash only: not listed
     ]
     snap = holdings_as_of(txns, day('2026-06-02'))
-    assert snap.positions == positions(AAPL='-1')
-    assert [w.id for w in snap.warnings] == [wid('negative_position', 4)]
+    assert snap.positions == positions(AAPL='-1', MSFT='1')
+    assert [(w.id, w.transaction_ids) for w in snap.warnings] == [
+        (position_wid('AAPL', '2026-06-02'), (uid(2), uid(4), uid(8))),   # sorted by ID
+    ]
 
 
 # ---- Amount mismatch (R-CASH-4, R-DQ-4) --------------------------------------
