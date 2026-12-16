@@ -31,6 +31,11 @@ class HoldingsSnapshot:
     warnings: tuple[DataWarning, ...]  # those starting on or before as_of, in date order
 
 
+# Keys for open stretches. Tuples, so a ticker can never collide with cash
+# (there is a real ticker CASH).
+CASH_KEY = ('cash',)
+
+
 class InvalidTransaction(ValueError):
     """One or more transactions break R-TXN-1 (R-TXN-3, I-1)."""
 
@@ -39,40 +44,36 @@ class InvalidTransaction(ValueError):
         lines = [f'  transaction {txn_id}: {problem}' for txn_id, problem in problems]
         super().__init__('Invalid transactions (spec 001, R-TXN-1):\n' + '\n'.join(lines))
 
-def invalid_checks(problems, t: Transaction) -> tuple[UUID|None, str] | None:
-    # if t.id == None: return (None, 'no ID')
-    
+def invalid_checks(t: Transaction) -> tuple[UUID | None, str] | None:
     # valid type
-    if t.txn_type not in t.valid_types: 
+    if t.txn_type not in t.valid_types:
         return (t.id, f'invalid transaction type: {t.txn_type}')
 
     # amount problem: req, > 0
-    if t.amount == None:
+    if t.amount is None:
         return (t.id, 'no amount')
     if t.amount <= 0:
         return (t.id, f'amount invalid: {t.amount}')
-        
+
     # instrument problem
     if t.txn_type in ['buy', 'sell', 'dividend'] and not t.symbol:
         return (t.id, f'{t.txn_type}, no instrument')
-    elif t.txn_type in ['deposit', 'withdrawal'] and t.symbol: 
+    elif t.txn_type in ['deposit', 'withdrawal'] and t.symbol:
         return (t.id, f'{t.txn_type}, with instrument')
 
     # buy/sell specific: quantity, price
     if t.txn_type in ['buy', 'sell']:
-        if t.quantity == None:
+        if t.quantity is None:
             return (t.id, f'{t.txn_type}, no quantity')
         if t.quantity <= 0:
-            return (t.id, f'sell, quantity <= 0 : {t.quantity}')
-        if t.price == None:
+            return (t.id, f'{t.txn_type}, quantity <= 0 : {t.quantity}')
+        if t.price is None:
             return (t.id, f'{t.txn_type}, no price')
         if t.price < 0:
             return (t.id, f'{t.txn_type}, price < 0 : ${t.price}')
-        # if t.price == 0 and t.txn_type == 'sell': # buy @ $0.00 allowed
-        #     return (t.id, f'sell, price == 0 : ${t.price}')
-        
 
-def open_warning_checks(open_warnings: dict[str, DataWarning], curr_day, cash, pos) -> list[DataWarning]:
+
+def open_warning_checks(open_warnings: dict[tuple, DataWarning], curr_day, cash, pos) -> list[DataWarning]:
     closed = []
     txn_date = curr_day[0].txn_date
     date_str = txn_date.strftime('%Y-%m-%d')
@@ -80,44 +81,43 @@ def open_warning_checks(open_warnings: dict[str, DataWarning], curr_day, cash, p
 
     # negative_cash
     # close open negative_cash warning
-    if cash >= 0 and 'cash' in open_warnings:
-        prev_warning = open_warnings['cash']
+    if cash >= 0 and CASH_KEY in open_warnings:
+        prev_warning = open_warnings[CASH_KEY]
         cash_warning = replace(prev_warning, end=prev_day_date)
         closed.append(cash_warning)
-        open_warnings.pop('cash')
+        open_warnings.pop(CASH_KEY)
     # open new negative_cash warning
-    elif cash < 0 and 'cash' not in open_warnings:
+    elif cash < 0 and CASH_KEY not in open_warnings:
         # negative_cash:2026-07-20
-        id = f'negative_cash:{date_str}'
+        w_id = f'negative_cash:{date_str}'
         msg = f'Negative cash value: {cash}'
-        cash_warning = DataWarning(id=id, type='negative_cash', start=txn_date, end=None, symbol=None, transaction_ids=(), message=msg)
-        open_warnings['cash'] = cash_warning
+        cash_warning = DataWarning(id=w_id, type='negative_cash', start=txn_date, end=None, symbol=None, transaction_ids=(), message=msg)
+        open_warnings[CASH_KEY] = cash_warning
     # else: cash < 0 and n_c warning already open, ignore
 
     # negative_positions
     for symbol, position in pos.items():
+        key = ('position', symbol)
         # close open negative_position warning
-        if position >= 0 and symbol in open_warnings:
-            prev_warning = open_warnings[symbol]
+        if position >= 0 and key in open_warnings:
+            prev_warning = open_warnings[key]
             pos_warning = replace(prev_warning, end=prev_day_date)
             closed.append(pos_warning)
-            open_warnings.pop(symbol)
+            open_warnings.pop(key)
         # open new negative_position warning
-        elif position < 0 and symbol not in open_warnings:
+        elif position < 0 and key not in open_warnings:
             # get relevant transactions
             t_ids = []
             for t in curr_day:
-                # print(f'SYMBOL: {t.symbol}\tTYPE: {t.txn_type}\t{t.id}')
                 if (t.txn_type == 'buy' or t.txn_type == 'sell') and t.symbol == symbol:
                     t_ids.append(t.id)
-                    # print(f'\tadded {t.id}')
 
             # negative_position:AAPL:2026-06-02
-            id = f'negative_position:{symbol}:{date_str}'
-            msg = f'Negative postion value for {symbol}: {position}'
+            w_id = f'negative_position:{symbol}:{date_str}'
+            msg = f'Negative position value for {symbol}: {position}'
             t_ids.sort()
-            pos_warning = DataWarning(id=id, type='negative_position', start=txn_date, end=None, symbol=symbol, transaction_ids=tuple(t_ids), message=msg)
-            open_warnings[symbol] = pos_warning
+            pos_warning = DataWarning(id=w_id, type='negative_position', start=txn_date, end=None, symbol=symbol, transaction_ids=tuple(t_ids), message=msg)
+            open_warnings[key] = pos_warning
 
          # else: pos < 0 and n_p warning already open, ignore
 
@@ -133,27 +133,23 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
     snap_cash = Decimal('0')
 
     # negative_cash, negative_position warnings only
-    open_warnings = dict() # 'cash': DW, 'symbol': DW
+    open_warnings = dict() # CASH_KEY or ('position', symbol) -> DataWarning
     closed_warnings = []
 
     for day, same_day in groupby(sort_trans, key=attrgetter('txn_date')):
-        # print(f'DAY: {day}')
-        # print(f'OPEN_WARNINGS: {open_warnings}')
-        # if day > as_of: break
         curr_day = []
         div_warn = {}
-        
+
         for t in same_day:
             curr_day.append(t)
 
             # check for invalid transactions past as_of
-            p = invalid_checks(problems, t)
-            if p: 
+            p = invalid_checks(t)
+            if p:
                 problems.append(p)
                 continue
-            
-            if t.txn_date <= as_of and t.amount: # ignore transaction otherwise
-                # print(t)
+
+            if t.txn_date <= as_of: # later transactions are only validated
                 # calc cash
                 if t.txn_type in ['deposit', 'dividend', 'sell']:
                     snap_cash += t.amount
@@ -162,16 +158,14 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
                         if t.symbol not in div_warn:
                             div_warn[t.symbol] = []
                         div_warn[t.symbol].append(t.id)
-                        
-                elif t.txn_type in  ['withdrawal', 'buy']:
+
+                elif t.txn_type in ['withdrawal', 'buy']:
                     snap_cash -= t.amount
-                else: # error
-                    continue
 
                 # calc positions
-                if t.txn_type in ['buy', 'sell'] and t.quantity and t.symbol and (t.price != None):
+                if t.txn_type in ['buy', 'sell']:
                     if t.symbol not in snap_positions:
-                        snap_positions[t.symbol] = 0
+                        snap_positions[t.symbol] = Decimal('0')
 
                     if t.txn_type == 'buy':
                         snap_positions[t.symbol] += t.quantity
@@ -184,11 +178,10 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
                         # amount_mismatch:transaction_id
                         w_id = f'amount_mismatch:{t.id}'
                         msg = f'Amount mismatch - expected {check_amt}, recvd {t.amount}'
-                        # print(msg)
                         amt_warning = DataWarning(id=w_id, type='amount_mismatch', start=t.txn_date, end=None, symbol=t.symbol, transaction_ids=tuple([t.id]), message=msg)
                         closed_warnings.append(amt_warning)
 
-        
+
         if day <= as_of: # do not continue these checks after as_of
             # check state, add any completed warnings
             closed_warnings.extend(open_warning_checks(open_warnings, curr_day, snap_cash, snap_positions))
@@ -202,11 +195,11 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
                         msg = f'Dividend received for {symbol}, not held'
                         div_warning = DataWarning(id=w_id, type='dividend_not_held', start=day, end=None, symbol=symbol, transaction_ids=tuple([t_id]), message=msg)
                         closed_warnings.append(div_warning)
-                    
+
             # remove 0 positions at EOD
             for symbol in list(snap_positions.keys()):
                 if snap_positions[symbol] == 0: snap_positions.pop(symbol)
-            
+
     # add remaining open warnings
     for warning in open_warnings.values():
         closed_warnings.append(warning)
@@ -215,11 +208,9 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
     sorted_warnings = sorted(closed_warnings, key=attrgetter('start'))
 
     if problems:
-        invalid_transaction = InvalidTransaction(problems=problems)
-        raise invalid_transaction
-        
-    return HoldingsSnapshot(as_of, snap_positions, Decimal(snap_cash), tuple(sorted_warnings))
+        raise InvalidTransaction(problems=problems)
 
+    return HoldingsSnapshot(as_of, snap_positions, snap_cash, tuple(sorted_warnings))
 
 
 def holdings_on_dates(transactions: list[Transaction], dates: list[date]) -> list[HoldingsSnapshot]:
@@ -229,7 +220,3 @@ def holdings_on_dates(transactions: list[Transaction], dates: list[date]) -> lis
         snaps.append(date_snap)
 
     return snaps
-
-    
-        
-        
