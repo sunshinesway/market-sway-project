@@ -403,6 +403,45 @@ def test_dividend_after_the_position_was_sold_out():
     assert [w.id for w in snap.warnings] == [wid('dividend_not_held', 4)]
 
 
+@pytest.mark.parametrize('first_buy_listed_first', [True, False], ids=['buy listed first', 'dividend listed first'])
+# Spec: R-DQ-5, R-HOLD-4
+def test_dividend_on_the_day_of_the_first_buy_is_held_in_any_order(first_buy_listed_first):
+    first_buy = buy(2, '2026-06-01', 'MSFT', 1, '400.00', '400.00')
+    div = dividend(3, '2026-06-01', 'MSFT', '0.75')
+    same_day = [first_buy, div] if first_buy_listed_first else [div, first_buy]
+
+    snap = holdings_as_of([deposit(1, '2026-05-29', '1000.00'), *same_day], day('2026-06-01'))
+    assert snap.warnings == ()
+
+
+@pytest.mark.parametrize('sell_listed_first', [True, False], ids=['sell listed first', 'dividend listed first'])
+# Spec: R-DQ-5, R-HOLD-4
+def test_dividend_on_the_day_the_position_is_sold_out_is_held(sell_listed_first):
+    sell_out = sell(3, '2026-06-10', 'MSFT', 1, '400.00', '400.00')
+    div = dividend(4, '2026-06-10', 'MSFT', '0.75')
+    same_day = [sell_out, div] if sell_listed_first else [div, sell_out]
+    txns = [
+        deposit(1, '2026-06-01', '1000.00'),
+        buy(2, '2026-06-01', 'MSFT', 1, '400.00', '400.00'),
+        *same_day,
+    ]
+
+    snap = holdings_as_of(txns, day('2026-06-10'))
+    assert snap.positions == {}
+    assert snap.warnings == ()
+
+
+# Spec: R-DQ-5, R-DQ-3
+def test_dividend_while_the_position_is_negative_counts_as_held():
+    txns = [
+        deposit(1, '2026-06-01', '1000.00'),
+        sell(2, '2026-06-01', 'MSFT', 1, '400.00', '400.00'),   # oversold: -1
+        dividend(3, '2026-06-05', 'MSFT', '0.75'),
+    ]
+    snap = holdings_as_of(txns, day('2026-06-05'))
+    assert [w.type for w in snap.warnings] == ['negative_position']
+
+
 # ---- Malformed transactions (R-TXN-1, R-TXN-3, I-1) ----------------------------
 
 MALFORMED = [
@@ -441,6 +480,44 @@ def test_malformed_transaction_is_rejected(bad):
     problems = excinfo.value.problems
     assert [txn_id for txn_id, _ in problems] == [uid(9)]
     assert problems[0][1].strip()   # says what's wrong
+
+
+# Spec: R-TXN-1
+def test_buy_at_price_zero_is_valid():
+    # Price >= 0 is allowed (e.g. shares received free); amount must still be > 0,
+    # so it also gets an amount_mismatch warning.
+    txns = [
+        deposit(1, '2026-06-01', '100.00'),
+        buy(2, '2026-06-01', 'AAPL', 1, '0', '1.00'),
+    ]
+    snap = holdings_as_of(txns, day('2026-06-01'))
+    assert snap.positions == positions(AAPL='1')
+    assert snap.cash == Decimal('99.00')
+    assert [w.id for w in snap.warnings] == [wid('amount_mismatch', 2)]
+
+
+# Spec: R-TXN-3, I-1
+def test_malformed_transaction_dated_after_as_of_is_still_rejected():
+    txns = [
+        deposit(1, '2026-05-29', '20000.00'),
+        txn(9, '2026-06-30', 'deposit', amount='0'),
+    ]
+    with pytest.raises(InvalidTransaction) as excinfo:
+        holdings_as_of(txns, day('2026-06-01'))   # before the bad transaction
+    assert [txn_id for txn_id, _ in excinfo.value.problems] == [uid(9)]
+
+
+# Spec: R-TXN-3
+def test_malformed_transaction_without_an_id_is_still_rejected():
+    # e.g. a CSV row not saved yet
+    unsaved = Transaction(
+        id=None, portfolio_id=None, instrument_id=None, symbol='AAPL',
+        txn_date=day('2026-06-01'), txn_type='buy',
+        quantity=None, price=Decimal('100.00'), amount=Decimal('1000.00'),
+    )
+    with pytest.raises(InvalidTransaction) as excinfo:
+        holdings_as_of([deposit(1, '2026-05-29', '20000.00'), unsaved], day('2026-06-30'))
+    assert [txn_id for txn_id, _ in excinfo.value.problems] == [None]
 
 
 # Spec: R-TXN-3, I-1
