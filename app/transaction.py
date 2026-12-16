@@ -16,6 +16,8 @@ class Transaction:
     withdrawals; quantity and price are ignored for non-trades.
     """
 
+    valid_types = ('buy', 'sell', 'dividend', 'deposit', 'withdrawal')
+
     id: UUID | None
     portfolio_id: UUID | None
     instrument_id: UUID | None
