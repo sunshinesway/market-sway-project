@@ -7,7 +7,7 @@
 | **Code written by** | CS (holdings and cash logic); Claude (tests, seed data) |
 | **Depends on** | 011 (Alembic and portfolio owners): the schema change below |
 | **Implements** | R-HOLD-1–3, R-CASH-1–3 from `000-project.md` |
-| **Last updated** | 2026-12-14 |
+| **Last updated** | 2026-12-16 |
 
 ## Goal
 
@@ -33,8 +33,7 @@ Rules from `000-project.md` still apply; this spec adds detail.
 
 - **R-TXN-2:** Amounts are always positive; the type sets the direction (R-CASH-1).
   Imports convert other sign conventions to this one.
-- **R-TXN-3:** A transaction that breaks R-TXN-1 is rejected with an error naming
-  the transaction and the problem. Malformed data is a bug or a bad import, not a gap.
+- **R-TXN-3:** A transaction that breaks R-TXN-1 is rejected with an error naming the transaction and the problem. Malformed data is a bug or a bad import, not a gap.
 - **R-TXN-4:** Quantities can be fractional (e.g. reinvested dividends) and are never rounded.
 
 ### Holdings
@@ -60,8 +59,12 @@ Rules from `000-project.md` still apply; this spec adds detail.
 - **R-DQ-4 `amount_mismatch`:** a buy or sell whose `amount` differs from
   quantity × price rounded to cents (half-up). E.g. 0.123456 × 187.33 =
   23.1270… rounds to 23.13: an amount of 23.13 is fine, 23.12 warns.
-- **R-DQ-5 `dividend_not_held`:** a dividend for an instrument with no position
-  on that date.
+- **R-DQ-5 `dividend_not_held`:** a dividend for an instrument not held at any
+  point on that date: no position at the start of the day and no buy or sell of
+  it that day. A negative position counts as held (it already has its own
+  warning, R-DQ-3). E.g. sold out on 06-10, dividend on 06-15: warns (normal
+  when the record date was before the sale, but worth a look); sold out and
+  dividend both on 06-10: no warning. *(Clarified 2026-12-16.)*
 - **R-DQ-6:** Every warning has a stable ID: the same data always produces the
   same ID, so a later review step can attach to it. *(Revised 2026-12-14.)*
 
@@ -121,6 +124,8 @@ def holdings_on_dates(transactions, dates: list[date]) -> list[HoldingsSnapshot]
 - **I-5:** A `negative_position` warning's `transaction_ids` are **all** of that
   symbol's transactions on the stretch's start date (buys and sells), sorted by
   ID. The transaction that ends a stretch is not included.
+- **I-6:** A transaction needs no ID to be valid (e.g. a CSV row not saved yet);
+  it is checked against R-TXN-1 like any other. *(2026-12-16.)*
 
 ## Worked example
 
@@ -207,6 +212,8 @@ until the MSFT sell.
 | Plain Python functions over a list of transactions, no database access. *(CS may change the design while writing it.)* | Fast tests with no setup; reusable by CSV import and the API. |
 | One pass in date order computes holdings, cash and warnings together. *(CS may change.)* | All three come from the same pass; separate passes could disagree. |
 | Interface I-1 to I-4 (2026-12-11). | List every bad row (like migration 0003); stable IDs; results in the caller's order. |
+| `dividend_not_held` means not held at any point that day; a negative position counts as held (2026-12-16). | Checked at end of day (R-HOLD-4), so order within a day can't change it. A dividend after selling out is normal when the record date came first, but still worth a review. |
+| A transaction without an ID is valid (I-6); a sell at price 0 is valid, as R-TXN-1 already says (2026-12-16). | IDs come from the database, so validation can't depend on a row being saved. Selling at 0 happens (disposing of worthless shares), and the database CHECK allows it. |
 | Stretch warnings identified by subject and start date; I-3 removed; I-5 added (2026-12-14). | Negative cash is a balance over time, often caused by a missing deposit, so no single transaction is "the cause". For a position, a reviewer sees all of that day's activity in the symbol and picks the wrong one. |
 | `Transaction` is a frozen dataclass (2026-12-11). | Can't be changed by accident; compares by value in tests. |
 
