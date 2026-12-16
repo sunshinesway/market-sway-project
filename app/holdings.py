@@ -13,6 +13,7 @@ from itertools import groupby
 from sqlalchemy import FallbackAsyncAdaptedQueuePool
 from sqlalchemy.sql.expression import true
 from sqlalchemy.util.langhelpers import symbol
+from urllib3.util.ssl_ import attr
 
 # from sqlalchemy.sql.operators import as_
 from .transaction import Transaction
@@ -56,13 +57,13 @@ def open_warning_checks(open: dict[str, DataWarning], curr_day, cash, pos) -> li
 
     # negative_cash
     # close open negative_cash warning
-    if cash >= 0 and ('cash' in open):
+    if cash >= 0 and 'cash' in open:
         prev_warning = open['cash']
         cash_warning = replace(prev_warning, end=prev_day_date)
         closed.append(cash_warning)
         open.pop('cash')
     # open new negative_cash warning
-    elif cash < 0 and not ('cash' in open):
+    elif cash < 0 and 'cash' not in open:
         # negative_cash:2026-07-20
         id = f'negative_cash:{date_str}'
         msg = f'Negative cash value: {cash}'
@@ -73,22 +74,25 @@ def open_warning_checks(open: dict[str, DataWarning], curr_day, cash, pos) -> li
     # negative_positions
     for symbol, position in pos.items():
         # close open negative_position warning
-        if position >= 0 and (symbol in open):
+        if position >= 0 and symbol in open:
             prev_warning = open[symbol]
             pos_warning = replace(prev_warning, end=prev_day_date)
             closed.append(pos_warning)
             open.pop(symbol)
         # open new negative_position warning
-        elif position < 0 and not (symbol in open):
+        elif position < 0 and symbol not in open:
             # get relevant transactions
             t_ids = []
             for t in curr_day:
+                # print(f'SYMBOL: {t.symbol}\tTYPE: {t.txn_type}\t{t.id}')
                 if (t.txn_type == 'buy' or t.txn_type == 'sell') and t.symbol == symbol:
                     t_ids.append(t.id)
+                    # print(f'\tadded {t.id}')
 
             # negative_position:AAPL:2026-06-02
             id = f'negative_position:{symbol}:{date_str}'
             msg = f'Negative postion value for {symbol}: {position}'
+            t_ids.sort()
             pos_warning = DataWarning(id=id, type='negative_position', start=txn_date, end=None, symbol=symbol, transaction_ids=tuple(t_ids), message=msg)
             open[symbol] = pos_warning
 
@@ -109,8 +113,8 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
     closed_warnings = []
 
     for day, same_day in groupby(sort_trans, key=attrgetter('txn_date')):
-        print(f'DAY: {day}')
-        print(f'OPEN_WARNINGS: {open_warnings}')
+        # print(f'DAY: {day}')
+        # print(f'OPEN_WARNINGS: {open_warnings}')
         if day > as_of: break
         curr_day = []
 
@@ -126,7 +130,7 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
                     if t.txn_type == 'dividend' and t.symbol not in snap_positions: # new warning
                         # dividend_not_held:transaction_id
                         id = f'dividend_not_held:{t.id}'
-                        msg = f'Dividend received for {symbol}, not held'
+                        msg = f'Dividend received for {t.symbol}, not held'
                         div_warning = DataWarning(id=id, type='dividend_not_held', start=t.txn_date, end=None, symbol=t.symbol, transaction_ids=tuple([t.id]), message=msg)
                         closed_warnings.append(div_warning)
 
@@ -174,4 +178,13 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
 
 
 def holdings_on_dates(transactions: list[Transaction], dates: list[date]) -> list[HoldingsSnapshot]:
-    raise NotImplementedError
+    snaps = []
+    for d in dates:
+        date_snap = holdings_as_of(transactions=transactions, as_of=d)
+        snaps.append(date_snap)
+
+    return snaps
+
+    
+        
+        
