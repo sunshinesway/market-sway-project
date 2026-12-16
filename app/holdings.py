@@ -1,7 +1,4 @@
 """Holdings and cash on any date, with data-quality warnings (spec 001).
-
-The types below are the interface approved in the spec. The function bodies
-are CS's to write: replace each `raise NotImplementedError`.
 """
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
@@ -10,24 +7,18 @@ from operator import attrgetter
 from uuid import UUID
 from itertools import groupby
 
-from sqlalchemy import FallbackAsyncAdaptedQueuePool
-from sqlalchemy.sql.expression import true
-from sqlalchemy.util.langhelpers import symbol
-from urllib3.util.ssl_ import attr
-
-# from sqlalchemy.sql.operators import as_
 from .transaction import Transaction
 
 
 @dataclass(frozen=True)
 class DataWarning:
     """A problem in otherwise valid data (R-DQ-1)."""
-    id: str                         # '<type>:<transaction id>' (R-DQ-6)
+    id: str                         # see spec
     type: str                       # 'negative_cash' | 'negative_position' | 'amount_mismatch' | 'dividend_not_held'
     start: date
     end: date | None                # stretches only: last negative day, or None if still negative at as_of
     symbol: str | None              # None for negative_cash
-    transaction_ids: tuple          # the transaction(s) that caused it
+    transaction_ids: tuple          # the transaction(s) that caused it, as needed
     message: str                    # plain English
 
 
@@ -81,7 +72,7 @@ def invalid_checks(problems, t: Transaction) -> tuple[UUID, str] | None:
         
         
 
-def open_warning_checks(open: dict[str, DataWarning], curr_day, cash, pos) -> list[DataWarning]:
+def open_warning_checks(open_warnings: dict[str, DataWarning], curr_day, cash, pos) -> list[DataWarning]:
     closed = []
     txn_date = curr_day[0].txn_date
     date_str = txn_date.strftime('%Y-%m-%d')
@@ -89,30 +80,30 @@ def open_warning_checks(open: dict[str, DataWarning], curr_day, cash, pos) -> li
 
     # negative_cash
     # close open negative_cash warning
-    if cash >= 0 and 'cash' in open:
-        prev_warning = open['cash']
+    if cash >= 0 and 'cash' in open_warnings:
+        prev_warning = open_warnings['cash']
         cash_warning = replace(prev_warning, end=prev_day_date)
         closed.append(cash_warning)
-        open.pop('cash')
+        open_warnings.pop('cash')
     # open new negative_cash warning
-    elif cash < 0 and 'cash' not in open:
+    elif cash < 0 and 'cash' not in open_warnings:
         # negative_cash:2026-07-20
         id = f'negative_cash:{date_str}'
         msg = f'Negative cash value: {cash}'
         cash_warning = DataWarning(id=id, type='negative_cash', start=txn_date, end=None, symbol=None, transaction_ids=(), message=msg)
-        open['cash'] = cash_warning
+        open_warnings['cash'] = cash_warning
     # else: cash < 0 and n_c warning already open, ignore
 
     # negative_positions
     for symbol, position in pos.items():
         # close open negative_position warning
-        if position >= 0 and symbol in open:
-            prev_warning = open[symbol]
+        if position >= 0 and symbol in open_warnings:
+            prev_warning = open_warnings[symbol]
             pos_warning = replace(prev_warning, end=prev_day_date)
             closed.append(pos_warning)
-            open.pop(symbol)
+            open_warnings.pop(symbol)
         # open new negative_position warning
-        elif position < 0 and symbol not in open:
+        elif position < 0 and symbol not in open_warnings:
             # get relevant transactions
             t_ids = []
             for t in curr_day:
@@ -126,7 +117,7 @@ def open_warning_checks(open: dict[str, DataWarning], curr_day, cash, pos) -> li
             msg = f'Negative postion value for {symbol}: {position}'
             t_ids.sort()
             pos_warning = DataWarning(id=id, type='negative_position', start=txn_date, end=None, symbol=symbol, transaction_ids=tuple(t_ids), message=msg)
-            open[symbol] = pos_warning
+            open_warnings[symbol] = pos_warning
 
          # else: pos < 0 and n_p warning already open, ignore
 
@@ -139,7 +130,7 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
     sort_trans = sorted(transactions, key=attrgetter('txn_date'))
 
     snap_positions = dict()
-    snap_cash = 0
+    snap_cash = Decimal('0')
 
     # negative_cash, negative_position warnings only
     open_warnings = dict() # 'cash': DW, 'symbol': DW
@@ -166,9 +157,9 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
                     # dividend_not_held check
                     if t.txn_type == 'dividend' and t.symbol not in snap_positions: # new warning:
                         # dividend_not_held:transaction_id
-                        id = f'dividend_not_held:{t.id}'
+                        w_id = f'dividend_not_held:{t.id}'
                         msg = f'Dividend received for {t.symbol}, not held'
-                        div_warning = DataWarning(id=id, type='dividend_not_held', start=t.txn_date, end=None, symbol=t.symbol, transaction_ids=tuple([t.id]), message=msg)
+                        div_warning = DataWarning(id=w_id, type='dividend_not_held', start=t.txn_date, end=None, symbol=t.symbol, transaction_ids=tuple([t.id]), message=msg)
                         closed_warnings.append(div_warning)
                         
                 elif t.txn_type in  ['withdrawal', 'buy']:
@@ -190,10 +181,10 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
                     check_amt = (t.quantity * t.price).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
                     if check_amt != t.amount: # new warning
                         # amount_mismatch:transaction_id
-                        id = f'amount_mismatch:{t.id}'
+                        w_id = f'amount_mismatch:{t.id}'
                         msg = f'Amount mismatch - expected {check_amt}, recvd {t.amount}'
-                        print(msg)
-                        amt_warning = DataWarning(id=id, type='amount_mismatch', start=t.txn_date, end=None, symbol=t.symbol, transaction_ids=tuple([t.id]), message=msg)
+                        # print(msg)
+                        amt_warning = DataWarning(id=w_id, type='amount_mismatch', start=t.txn_date, end=None, symbol=t.symbol, transaction_ids=tuple([t.id]), message=msg)
                         closed_warnings.append(amt_warning)
 
         # check state, add any completed warnings
