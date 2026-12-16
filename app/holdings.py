@@ -40,7 +40,7 @@ class InvalidTransaction(ValueError):
         super().__init__('Invalid transactions (spec 001, R-TXN-1):\n' + '\n'.join(lines))
 
 def invalid_checks(problems, t: Transaction) -> tuple[UUID|None, str] | None:
-    if t.id == None: return (None, 'no ID')
+    # if t.id == None: return (None, 'no ID')
     
     # valid type
     if t.txn_type not in t.valid_types: 
@@ -68,8 +68,8 @@ def invalid_checks(problems, t: Transaction) -> tuple[UUID|None, str] | None:
             return (t.id, f'{t.txn_type}, no price')
         if t.price < 0:
             return (t.id, f'{t.txn_type}, price < 0 : ${t.price}')
-        if t.price == 0 and t.txn_type == 'sell': # buy @ $0.00 allowed
-            return (t.id, f'sell, price == 0 : ${t.price}')
+        # if t.price == 0 and t.txn_type == 'sell': # buy @ $0.00 allowed
+        #     return (t.id, f'sell, price == 0 : ${t.price}')
         
 
 def open_warning_checks(open_warnings: dict[str, DataWarning], curr_day, cash, pos) -> list[DataWarning]:
@@ -159,7 +159,9 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
                     snap_cash += t.amount
                     # dividend_not_held check
                     if t.txn_type == 'dividend' and t.symbol not in snap_positions: # new potential warning:
-                        div_warn[t.symbol] = t.id
+                        if t.symbol not in div_warn:
+                            div_warn[t.symbol] = []
+                        div_warn[t.symbol].append(t.id)
                         
                 elif t.txn_type in  ['withdrawal', 'buy']:
                     snap_cash -= t.amount
@@ -192,13 +194,14 @@ def holdings_as_of(transactions: list[Transaction], as_of: date) -> HoldingsSnap
             closed_warnings.extend(open_warning_checks(open_warnings, curr_day, snap_cash, snap_positions))
 
             # dividend_not_held check
-            for symbol, t_id in div_warn.items():
+            for symbol, t_ids in div_warn.items():
                 if symbol not in snap_positions:
-                    # dividend_not_held:transaction_id
-                    w_id = f'dividend_not_held:{t_id}'
-                    msg = f'Dividend received for {symbol}, not held'
-                    div_warning = DataWarning(id=w_id, type='dividend_not_held', start=day, end=None, symbol=symbol, transaction_ids=tuple([t_id]), message=msg)
-                    closed_warnings.append(div_warning)
+                    for t_id in t_ids:
+                        # dividend_not_held:transaction_id
+                        w_id = f'dividend_not_held:{t_id}'
+                        msg = f'Dividend received for {symbol}, not held'
+                        div_warning = DataWarning(id=w_id, type='dividend_not_held', start=day, end=None, symbol=symbol, transaction_ids=tuple([t_id]), message=msg)
+                        closed_warnings.append(div_warning)
                     
             # remove 0 positions at EOD
             for symbol in list(snap_positions.keys()):

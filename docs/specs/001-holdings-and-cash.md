@@ -124,6 +124,8 @@ def holdings_on_dates(transactions, dates: list[date]) -> list[HoldingsSnapshot]
 - **I-5:** A `negative_position` warning's `transaction_ids` are **all** of that
   symbol's transactions on the stretch's start date (buys and sells), sorted by
   ID. The transaction that ends a stretch is not included.
+- **I-6:** A transaction needs no ID to be valid (e.g. a CSV row not saved yet);
+  it is checked against R-TXN-1 like any other. *(2026-12-16.)*
 
 ## Worked example
 
@@ -211,6 +213,7 @@ until the MSFT sell.
 | One pass in date order computes holdings, cash and warnings together. *(CS may change.)* | All three come from the same pass; separate passes could disagree. |
 | Interface I-1 to I-4 (2026-12-11). | List every bad row (like migration 0003); stable IDs; results in the caller's order. |
 | `dividend_not_held` means not held at any point that day; a negative position counts as held (2026-12-16). | Checked at end of day (R-HOLD-4), so order within a day can't change it. A dividend after selling out is normal when the record date came first, but still worth a review. |
+| A transaction without an ID is valid (I-6); a sell at price 0 is valid, as R-TXN-1 already says (2026-12-16). | IDs come from the database, so validation can't depend on a row being saved. Selling at 0 happens (disposing of worthless shares), and the database CHECK allows it. |
 | Stretch warnings identified by subject and start date; I-3 removed; I-5 added (2026-12-14). | Negative cash is a balance over time, often caused by a missing deposit, so no single transaction is "the cause". For a position, a reviewer sees all of that day's activity in the symbol and picks the wrong one. |
 | `Transaction` is a frozen dataclass (2026-12-11). | Can't be changed by accident; compares by value in tests. |
 

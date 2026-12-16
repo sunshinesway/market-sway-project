@@ -431,6 +431,18 @@ def test_dividend_on_the_day_the_position_is_sold_out_is_held(sell_listed_first)
     assert snap.warnings == ()
 
 
+# Spec: R-DQ-5
+def test_two_dividends_on_an_unheld_instrument_on_one_day_give_two_warnings():
+    # e.g. a special dividend paid alongside the regular one
+    txns = [
+        deposit(1, '2026-06-01', '100.00'),
+        dividend(2, '2026-06-05', 'MSFT', '0.75'),
+        dividend(3, '2026-06-05', 'MSFT', '2.00'),
+    ]
+    snap = holdings_as_of(txns, day('2026-06-05'))
+    assert sorted(w.id for w in snap.warnings) == [wid('dividend_not_held', 2), wid('dividend_not_held', 3)]
+
+
 # Spec: R-DQ-5, R-DQ-3
 def test_dividend_while_the_position_is_negative_counts_as_held():
     txns = [
@@ -517,7 +529,38 @@ def test_malformed_transaction_without_an_id_is_still_rejected():
     )
     with pytest.raises(InvalidTransaction) as excinfo:
         holdings_as_of([deposit(1, '2026-05-29', '20000.00'), unsaved], day('2026-06-30'))
-    assert [txn_id for txn_id, _ in excinfo.value.problems] == [None]
+    [(txn_id, problem)] = excinfo.value.problems
+    assert txn_id is None
+    assert 'quantity' in problem.lower()   # the real problem, not just "no ID"
+
+
+# Spec: I-6
+def test_valid_transactions_without_ids_are_accepted():
+    unsaved = [
+        Transaction(id=None, portfolio_id=None, instrument_id=None, symbol=None,
+                    txn_date=day('2026-06-01'), txn_type='deposit',
+                    quantity=None, price=None, amount=Decimal('1000.00')),
+        Transaction(id=None, portfolio_id=None, instrument_id=None, symbol='AAPL',
+                    txn_date=day('2026-06-01'), txn_type='buy',
+                    quantity=Decimal('2'), price=Decimal('100.00'), amount=Decimal('200.00')),
+    ]
+    snap = holdings_as_of(unsaved, day('2026-06-01'))
+    assert snap.positions == positions(AAPL='2')
+    assert snap.cash == Decimal('800.00')
+
+
+# Spec: R-TXN-1
+def test_sell_at_price_zero_is_valid():
+    # e.g. disposing of worthless shares
+    txns = [
+        deposit(1, '2026-06-01', '100.00'),
+        buy(2, '2026-06-01', 'XYZ', 10, '1.00', '10.00'),
+        sell(3, '2026-06-02', 'XYZ', 10, '0', '0.01'),
+    ]
+    snap = holdings_as_of(txns, day('2026-06-02'))
+    assert snap.positions == {}
+    assert snap.cash == Decimal('90.01')
+    assert [w.id for w in snap.warnings] == [wid('amount_mismatch', 3)]
 
 
 # Spec: R-TXN-3, I-1
